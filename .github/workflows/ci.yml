@@ -31,7 +31,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           repository: mrXena/mrX
-          ref: ${{ github.event_name == 'schedule' && 'develop' || vars.MRX_CI_REF || 'dbe2718689a30e9dd33057ee3e76e13cefe07f31' }}
+          ref: ${{ github.event_name == 'schedule' && 'develop' || vars.MRX_CI_REF || 'f9d79c5808039bf1a8598566e381deebb44b9561' }}
           path: framework
           persist-credentials: false
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
