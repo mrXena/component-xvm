@@ -14,10 +14,12 @@
 An optional [mrX](https://github.com/mrXena/mrX) component providing an extensible,
 step-scheduled virtual machine framework (XVM). Guests interact with the host
 through syscall and exception events, and instruction-set architectures (ISAs)
-are registered at runtime. The built-in `"riscv32"` backend provides RV32IM,
-machine-mode CSR/trap handling, external interrupt injection, optional RV32C
-compressed instructions, tight-loop predecode acceleration, MMIO mapping, a
-debug layer and a GDB Remote Serial Protocol stub.
+are registered at runtime. The core package `xvm` provides the scheduling
+framework, MMIO mapping, the debug layer and a GDB Remote Serial Protocol stub.
+ISA backends are separate packages: this repository currently ships the
+`xvm-isa-riscv32` package under `isa/riscv32`, providing RV32IM, machine-mode
+CSR/trap handling, external interrupt injection, optional RV32C compressed
+instructions and tight-loop predecode acceleration.
 
 [Features](#features) · [Installation and configuration](#installation-and-configuration) · [Quick start](#quick-start) · [Behavior and limitations](#behavior-and-limitations) · [Documentation](#documentation) · [Local checks and CI](#local-checks-and-ci)
 
@@ -36,20 +38,31 @@ debug layer and a GDB Remote Serial Protocol stub.
 ## Installation and configuration
 
 Prepare Python 3.11+ and Git and run in the mrX `develop` root. The example uses
-`main`; pin the full commit ID in production projects:
+`main`; pin the full commit ID in production projects. Install the required core
+package `xvm` first, then install only the ISA packages you need. The current
+ISA package is `xvm-isa-riscv32` at repository path `isa/riscv32`:
 
 ```bash
 python -m pip install -r scripts/requirements.txt
 python scripts package install https://github.com/mrXena/component-xvm.git --ref main
-python scripts package status xvm --check
+python scripts package install https://github.com/mrXena/component-xvm.git --path isa/riscv32 --ref main
+python scripts package status --check
 python scripts kconfig
 ```
+
+The core package and each ISA package are installed and removed independently:
+projects that only need the framework or a custom ISA can skip
+`xvm-isa-riscv32`, in which case the `"riscv32"` backend and its Kconfig options
+are unavailable. The bundled GCC toolchain in `isa/riscv32/Compiler/` and the
+guest firmware template in `isa/riscv32/Project/` stay in this component
+repository only; package installation does not copy them into mrX.
 
 Enable `Use XVM` and the required features under the `XVM: Virtual machine` menu.
 All options default to off. The CMake target `mrX::mrx` automatically collects
 sources under `components/xvm/`; when maintaining a project manually, add the
 `.c` files under that directory recursively and add mrX's `include/` directory
-to the header search path.
+to the header search path. Without an ISA package only the core sources are
+compiled.
 
 ### Configuration options
 
@@ -64,7 +77,7 @@ to the header search path.
 | `MR_USE_COMPONENT_XVM_GDB`                  | bool | n       | Enable the GDB RSP adapter (requires debug)                                 |
 | `MR_CFG_XVM_GDB_PACKET_SIZE`                | int  | 512     | GDB receive packet buffer size in bytes, 272~8192                           |
 | `MR_CFG_XVM_GDB_REPLY_SIZE`                 | int  | 512     | GDB reply buffer size in bytes, 272~8192                                    |
-| `MR_USE_COMPONENT_XVM_RISCV32`              | bool | n       | Enable the RISC-V 32-bit ISA backend registered as `"riscv32"`              |
+| `MR_USE_COMPONENT_XVM_RISCV32`              | bool | n       | Enable the RISC-V 32-bit ISA backend (requires `xvm-isa-riscv32`), registered as `"riscv32"` |
 | `MR_USE_COMPONENT_XVM_RISCV32_C`            | bool | n       | Enable the RV32C compressed instruction extension                           |
 | `MR_USE_COMPONENT_XVM_RISCV32_LOOP_ACCEL`   | bool | y       | Enable tight-loop predecode acceleration (requires RISCV32)                 |
 | `MR_CFG_XVM_RISCV32_LOOP_CACHE_SIZE`        | int  | 32      | Maximum instructions per predecoded loop block, 5~64                        |
@@ -74,15 +87,17 @@ to the header search path.
 | `MR_CFG_XVM_RISCV32_LOOP_ARENA_SIZE`        | int  | 256     | Shared loop micro-op arena capacity, 64~1024                                |
 | `MR_CFG_XVM_RISCV32_LOOP_PRIVATE_SLOTS`     | int  | 1       | Private loop slots per instance when shared pool is off, 1~2                |
 
-Alternatively declare the component in the project `packages.toml` and run
-`python scripts package sync`:
+Alternatively declare the core package and the required ISA packages in the
+project `packages.toml` and run `python scripts package sync`:
 
 ```toml
 [packages]
 xvm = { git = "https://github.com/mrXena/component-xvm.git", ref = "main" }
+xvm-isa-riscv32 = { git = "https://github.com/mrXena/component-xvm.git", path = "isa/riscv32", ref = "main" }
 ```
 
-Uninstall with `python scripts package uninstall xvm`, then rerun
+Uninstall with `python scripts package uninstall xvm-isa-riscv32` and
+`python scripts package uninstall xvm` as needed, then rerun
 `python scripts kconfig`.
 
 ## Quick start
@@ -147,6 +162,7 @@ loop cache and custom ISA documentation.
 - [Virtual machine (XVM)](docs/xvm.md): state machine, return events, memory layout, MMIO, API summary and internals
 - [Debugger (Debug)](docs/debug.md): probe step gate, breakpoint table and callback constraints
 - [GDB stub (Gdb)](docs/gdb.md): RSP command support, session states and transport contract
+- [RISC-V32 ISA toolchain and firmware template](isa/riscv32/README.md): bundled GCC, linker script, startup code and sample project
 - [mrX integration guide](https://github.com/mrXena/mrX/blob/develop/document/usage.md) · [Package manager](https://github.com/mrXena/mrX/blob/develop/document/scripts/package/package.md)
 
 ## Local checks and CI
@@ -162,9 +178,11 @@ python ci/run.py --mrx ../mrX --job win64
 ```
 
 `tests/xvm.c` covers core lifecycle, RV32IM/RV32C instructions, CSR/trap,
-interrupts, MMIO, loop acceleration, the debug layer and the GDB stub.
-GitHub Actions runs `win64` on pull requests and `win64`, `win32` and
-`win64-sanitizers` on pushes, manual runs and the daily schedule.
+interrupts, MMIO, loop acceleration, the debug layer and the GDB stub. CI installs
+both the core package `xvm` and the ISA package `xvm-isa-riscv32`, but never
+installs `Compiler/` or `Project/` from `isa/riscv32`. GitHub Actions runs
+`win64` on pull requests and `win64`, `win32` and `win64-sanitizers` on pushes,
+manual runs and the daily schedule.
 Toolchains and caches are described in
 [mrX CI](https://github.com/mrXena/mrX/blob/develop/ci/README.md); this component's
 verification guide is in [ci/README.md](ci/README.md).

@@ -13,8 +13,9 @@
 
 [mrX](https://github.com/mrXena/mrX) 的可选组件，提供按指令步数调度的可扩展虚拟机框架
 （XVM）：客户机通过系统调用和异常事件与宿主交互，指令集架构（ISA）以运行期注册方式
-插拔。内置 `"riscv32"` 后端提供 RV32IM 指令集、机器模式 CSR/trap、外部中断注入、
-可选 RV32C 压缩指令、紧循环预解码加速、MMIO 映射、调试器与 GDB 远程串口协议桩。
+插拔。核心包 `xvm` 提供调度框架、MMIO 映射、调试器与 GDB 远程串口协议桩；ISA 后端以独立
+包提供，当前仓库包含 `"riscv32"` 包（`xvm-isa-riscv32`，位于 `isa/riscv32`），提供
+RV32IM 指令集、机器模式 CSR/trap、外部中断注入、可选 RV32C 压缩指令与紧循环预解码加速。
 
 [功能概览](#功能概览) · [安装与配置](#安装与配置) · [快速上手](#快速上手) · [行为与约束](#行为与约束) · [详细文档](#详细文档) · [本地检查与 CI](#本地检查与-ci)
 
@@ -32,18 +33,24 @@
 
 ## 安装与配置
 
-准备 Python 3.11+ 和 Git，在 mrX `develop` 根目录执行。示例使用 `main`，正式工程建议固定完整提交 ID：
+准备 Python 3.11+ 和 Git，在 mrX `develop` 根目录执行。示例使用 `main`，正式工程建议固定完整提交 ID。
+先安装必需的核心包 `xvm`，再按需安装 ISA 包。当前提供独立包 `xvm-isa-riscv32`（仓库内路径 `isa/riscv32`）：
 
 ```bash
 python -m pip install -r scripts/requirements.txt
 python scripts package install https://github.com/mrXena/component-xvm.git --ref main
-python scripts package status xvm --check
+python scripts package install https://github.com/mrXena/component-xvm.git --path isa/riscv32 --ref main
+python scripts package status --check
 python scripts kconfig
 ```
 
+核心包与 ISA 包分开安装和卸载：只需要框架或自定义 ISA 时可以不安装 `xvm-isa-riscv32`；
+未安装该包时 `"riscv32"` 后端及对应 Kconfig 选项不可用。`isa/riscv32` 目录中的 `Compiler/`
+配套 GCC 工具链和 `Project/` 客户机固件模板只保留在组件仓库内，不通过 package 安装到 mrX。
+
 在 `XVM: Virtual machine` 菜单中启用 `Use XVM` 及所需功能。所有选项默认关闭。
 CMake 目标 `mrX::mrx` 会自动收集 `components/xvm/` 下的源文件；手工维护工程时递归添加该目录下的 `.c`
-文件，并将 mrX 的 `include/` 加入头文件搜索路径。
+文件，并将 mrX 的 `include/` 加入头文件搜索路径。未安装 ISA 包时只编译核心源文件。
 
 ### 配置选项
 
@@ -58,7 +65,7 @@ CMake 目标 `mrX::mrx` 会自动收集 `components/xvm/` 下的源文件；手�
 | `MR_USE_COMPONENT_XVM_GDB`                    | bool | n      | 启用 GDB RSP 适配器（依赖调试器）                                           |
 | `MR_CFG_XVM_GDB_PACKET_SIZE`                  | int  | 512    | GDB 接收包缓冲字节数，范围 272~8192                                         |
 | `MR_CFG_XVM_GDB_REPLY_SIZE`                   | int  | 512    | GDB 应答缓冲字节数，范围 272~8192                                           |
-| `MR_USE_COMPONENT_XVM_RISCV32`                | bool | n      | 启用 RISC-V 32 位 ISA 后端，注册名为 `"riscv32"`                            |
+| `MR_USE_COMPONENT_XVM_RISCV32`                | bool | n      | 启用 RISC-V 32 位 ISA 后端（需安装 `xvm-isa-riscv32`），注册名为 `"riscv32"` |
 | `MR_USE_COMPONENT_XVM_RISCV32_C`              | bool | n      | 启用 RV32C 压缩指令扩展（16/32 位混合取指）                                 |
 | `MR_USE_COMPONENT_XVM_RISCV32_LOOP_ACCEL`     | bool | y      | 启用紧循环预解码加速（需同时启用 RISCV32）                                  |
 | `MR_CFG_XVM_RISCV32_LOOP_CACHE_SIZE`          | int  | 32     | 单个预解码循环块最大指令数，范围 5~64                                       |
@@ -68,14 +75,16 @@ CMake 目标 `mrX::mrx` 会自动收集 `components/xvm/` 下的源文件；手�
 | `MR_CFG_XVM_RISCV32_LOOP_ARENA_SIZE`          | int  | 256    | 共享池微操作环形 Arena 容量，范围 64~1024                                   |
 | `MR_CFG_XVM_RISCV32_LOOP_PRIVATE_SLOTS`       | int  | 1      | 关闭共享池时每实例私有循环槽数，范围 1~2                                    |
 
-也可以在工程 `packages.toml` 中声明组件并执行 `python scripts package sync`：
+也可以在工程 `packages.toml` 中声明核心包和所需 ISA 包并执行 `python scripts package sync`：
 
 ```toml
 [packages]
 xvm = { git = "https://github.com/mrXena/component-xvm.git", ref = "main" }
+xvm-isa-riscv32 = { git = "https://github.com/mrXena/component-xvm.git", path = "isa/riscv32", ref = "main" }
 ```
 
-卸载时执行 `python scripts package uninstall xvm`，然后重新运行 `python scripts kconfig`。
+卸载时按需执行 `python scripts package uninstall xvm-isa-riscv32` 和
+`python scripts package uninstall xvm`，然后重新运行 `python scripts kconfig`。
 
 ## 快速上手
 
@@ -138,6 +147,7 @@ void run_guest(void) {
 - [虚拟机（XVM）](docs/xvm.md)：状态机、执行返回、内存布局、MMIO、API 速查与内部实现
 - [调试器（Debug）](docs/debug.md)：探针步进门控、断点表与回调约束
 - [GDB 桩（Gdb）](docs/gdb.md)：RSP 命令支持、会话状态与传输契约
+- [RISC-V32 ISA 工具链与固件模板](isa/riscv32/README.md)：配套 GCC、链接脚本、启动代码与示例工程
 - [mrX 接入指南](https://github.com/mrXena/mrX/blob/develop/document/usage.md) · [包管理](https://github.com/mrXena/mrX/blob/develop/document/scripts/package/package.md)
 
 ## 本地检查与 CI
@@ -152,5 +162,7 @@ python ci/run.py --mrx ../mrX --job win64
 ```
 
 `tests/xvm.c` 覆盖核心生命周期、RV32IM/RV32C 指令、CSR/trap、中断、MMIO、循环加速以及调试器与 GDB 桩。
-GitHub Actions 在 PR 上运行 `win64`，推送、手动和每日任务运行 `win64`、`win32` 和 `win64-sanitizers`。
+CI 会同时安装核心包 `xvm` 与 ISA 包 `xvm-isa-riscv32`，但不会安装 `isa/riscv32` 下的
+`Compiler/` 与 `Project/`。GitHub Actions 在 PR 上运行 `win64`，推送、手动和每日任务运行
+`win64`、`win32` 和 `win64-sanitizers`。
 工具链和缓存见 [mrX CI](https://github.com/mrXena/mrX/blob/develop/ci/README.md)，本组件验证说明见 [ci/README.md](ci/README.md)。

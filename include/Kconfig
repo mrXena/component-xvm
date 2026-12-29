@@ -104,6 +104,6 @@ config MR_CFG_XVM_GDB_REPLY_SIZE
 # ==================================
 # RSOURCE
 # ==================================
-rsource '*/*/Kconfig'
+orsource 'isa/*/Kconfig'
 
 endmenu

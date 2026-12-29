@@ -4,7 +4,8 @@
 
 `tests/xvm.c` 检查 XVM 生命周期与 ISA 注册表、RV32IM/RV32C 指令执行、CSR/trap、
 外部中断、MMIO 区域、循环预解码加速，以及调试器与 GDB 桩的端到端行为。
-`win64-sanitizers` 启用 ASan 和 UBSan。
+CI 分别安装核心包 `xvm` 和 ISA 包 `xvm-isa-riscv32`，但不会安装 `isa/riscv32` 下的
+`Compiler/` 与 `Project/`。`win64-sanitizers` 启用 ASan 和 UBSan。
 
 ## 选择验证目标
 

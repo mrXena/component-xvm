@@ -1,0 +1,13 @@
+[package]
+name = "xvm-isa-riscv32"
+version = "1.0.0"
+description = "RISC-V 32-bit ISA backend for the mrX XVM component"
+authors = ["MacRsh"]
+license = "Apache-2.0"
+repository = "https://github.com/mrXena/component-xvm"
+
+[files]
+"README.md" = "components/xvm/isa/riscv32/README.md"
+"LICENSE" = "components/xvm/isa/riscv32/LICENSE"
+"include" = "include/mrX/components/xvm/isa/riscv32"
+"src" = "components/xvm/isa/riscv32"

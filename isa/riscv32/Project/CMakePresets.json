@@ -1,0 +1,60 @@
+{
+  "version": 2,
+  "cmakeMinimumRequired": {
+    "major": 3,
+    "minor": 20,
+    "patch": 0
+  },
+  "configurePresets": [
+    {
+      "name": "firmware",
+      "displayName": "Firmware (RV32IM Release)",
+      "description": "Configure the RISC-V32 (rv32im) Release firmware build.",
+      "generator": "MinGW Makefiles",
+      "binaryDir": "${sourceDir}/Build",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release",
+        "RISCV_MARCH": "rv32im"
+      }
+    },
+    {
+      "name": "firmware-c",
+      "displayName": "Firmware (RV32IMC Release)",
+      "description": "Configure the RISC-V32 (rv32imc) Release firmware build.",
+      "generator": "MinGW Makefiles",
+      "binaryDir": "${sourceDir}/Build-rvc",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release",
+        "RISCV_MARCH": "rv32imc"
+      }
+    },
+    {
+      "name": "debug",
+      "displayName": "Firmware (RV32IM Debug)",
+      "description": "Configure the RISC-V32 (rv32im) Debug build for GDB.",
+      "generator": "MinGW Makefiles",
+      "binaryDir": "${sourceDir}/Build-debug",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Debug",
+        "RISCV_MARCH": "rv32im"
+      }
+    }
+  ],
+  "buildPresets": [
+    {
+      "name": "firmware",
+      "displayName": "Firmware (RV32IM Release)",
+      "configurePreset": "firmware"
+    },
+    {
+      "name": "firmware-c",
+      "displayName": "Firmware (RV32IMC Release)",
+      "configurePreset": "firmware-c"
+    },
+    {
+      "name": "debug",
+      "displayName": "Firmware (RV32IM Debug)",
+      "configurePreset": "debug"
+    }
+  ]
+}

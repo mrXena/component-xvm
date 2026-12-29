@@ -1,3 +1,7 @@
 __pycache__/
 *.pyc
 build/
+isa/riscv32/Project/Build/
+isa/riscv32/Project/Build-*/
+isa/riscv32/Project/Firmware/
+isa/riscv32/Project/cmake-build-*/

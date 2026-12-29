@@ -6,11 +6,14 @@
 
 | 项目   | 说明                                                                                                                 |
 |--------|----------------------------------------------------------------------------------------------------------------------|
-| 功能宏 | `MR_USE_COMPONENT_XVM`（内置后端 `MR_USE_COMPONENT_XVM_RISCV32`）                                                          |
+| 功能宏 | `MR_USE_COMPONENT_XVM`（RISCV32 ISA 包提供 `MR_USE_COMPONENT_XVM_RISCV32`）                                         |
 | 头文件 | `<mrX/components/xvm/mr_xvm.h>`（自动引入 `mr_xvm_isa.h`，开启对应功能时引入 `mr_xvm_mmio.h` 与 `mr_xvm_debug.h`）      |
 | 依赖   | [对象系统](https://github.com/mrXena/mrX/blob/develop/document/kernel/object.md)、[内存分配](https://github.com/mrXena/mrX/blob/develop/document/libc/malloc.md)（仅 `mr_xvm_create`）、[调试器](debug.md)（可选） |
 | 测试   | `tests/xvm.c`                                                                                                        |
-| 工具链 | [xvm-isa-riscv32](https://gitee.com/MacRsh/xvm-isa-riscv32)（RISC-V32 客户机固件模板与配套 GCC 工具链）              |
+| 工具链 | [xvm-isa-riscv32](../isa/riscv32/README.md)（独立 ISA 包；配套 RISC-V32 客户机固件模板与 GCC 工具链，不作为包文件安装） |
+
+核心包 `xvm` 与 ISA 包分开安装：只有安装 `xvm-isa-riscv32` 后 `"riscv32"` 后端及其
+`MR_USE_COMPONENT_XVM_RISCV32*` 配置项才可用。
 
 ## 配置
 
@@ -161,8 +164,8 @@ python ci/run.py --mrx ../mrX --job win64
 
 - **三层架构**：核心调度层（`src/xvm.c`）负责状态机、CAS 执行锁与事件封装；ISA
   注册表（`src/isa/isa.c`）用自旋锁 `__xvm_isa_lock` 维护已注册
-  ISA；RISCV32 后端（`src/isa/riscv32/riscv32.c`）实现取指/译码/执行主循环、CSR、trap
-  与 MMIO（`0x40000000` 起）。
+  ISA；RISCV32 后端（`isa/riscv32/src/riscv32.c`，由 `xvm-isa-riscv32` 包安装）实现
+  取指/译码/执行主循环、CSR、trap 与 MMIO（`0x40000000` 起）。
 - **RISCV32 循环加速（`MR_USE_COMPONENT_XVM_RISCV32_LOOP_ACCEL`）**：
     - **识别与预解码**：在向后条件分支（`Bxx`）和向后无条件跳转（`JAL x0`
       ）处触发，单遍解码热循环体为 8 B 微操作序列（支持 `DELAY`/`FILL`/`SUM`/`COPY`
