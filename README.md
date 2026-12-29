@@ -1,0 +1,156 @@
+# component-xvm
+
+<p align="left">
+  <a href="https://github.com/mrXena/component-xvm/stargazers"><img src="https://img.shields.io/github/stars/mrXena/component-xvm?style=flat-square&logo=github&label=GitHub%20Stars" alt="GitHub stars"></a>
+  <a href="https://github.com/mrXena/component-xvm/network/members"><img src="https://img.shields.io/github/forks/mrXena/component-xvm?style=flat-square&logo=github&label=GitHub%20Forks" alt="GitHub forks"></a>
+  <a href="https://github.com/mrXena/component-xvm/actions/workflows/ci.yml"><img src="https://github.com/mrXena/component-xvm/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-Apache--2.0-blue?style=flat-square" alt="License"></a>
+  <img src="https://img.shields.io/badge/Language-C11-00599C?style=flat-square" alt="C11">
+  <img src="https://img.shields.io/badge/Python-3.11+-3776AB?style=flat-square&logo=python&logoColor=white" alt="Python 3.11+">
+</p>
+
+简体中文 | [English](README_en.md)
+
+[mrX](https://github.com/mrXena/mrX) 的可选组件，提供按指令步数调度的可扩展虚拟机框架
+（XVM）：客户机通过系统调用和异常事件与宿主交互，指令集架构（ISA）以运行期注册方式
+插拔。内置 `"riscv32"` 后端提供 RV32IM 指令集、机器模式 CSR/trap、外部中断注入、
+可选 RV32C 压缩指令、紧循环预解码加速、MMIO 映射、调试器与 GDB 远程串口协议桩。
+
+[功能概览](#功能概览) · [安装与配置](#安装与配置) · [快速上手](#快速上手) · [行为与约束](#行为与约束) · [详细文档](#详细文档) · [本地检查与 CI](#本地检查与-ci)
+
+## 功能概览
+
+| 应用需求                 | 入口                                       | 说明                                                                 |
+|--------------------------|--------------------------------------------|----------------------------------------------------------------------|
+| 创建并运行虚拟机         | [mr_xvm.h](#快速上手)                      | 绑定 ISA，加载只读镜像与可写 RAM，按步数预算执行                     |
+| 宿主与客户机交互         | `mr_xvm_execute()`                         | 返回系统调用、异常、退出或预算耗尽事件                               |
+| 外设寄存器映射           | `mr_xvm_mmio_register()`                   | 可选 MMIO 区域回调，最多 `MR_CFG_XVM_MMIO_NUM` 个区域                |
+| 断点、单步与暂停         | [debug.md](docs/debug.md)                  | 地址断点表与探针步进门控，无需修改客户机代码                         |
+| 远程调试                 | [gdb.md](docs/gdb.md)                      | GDB RSP 适配器，宿主只需注入字节收发回调                             |
+| 自定义指令集             | `mr_xvm_isa_register()`                    | 实现 `mr_xvm_isa_ops_t` 并在运行期注册                               |
+| RISC-V 32 客户机         | `mr_xvm_init(xvm, "riscv32", ...)`         | RV32IM、可选 RV32C、CSR/trap、外部中断与紧循环预解码加速             |
+
+## 安装与配置
+
+准备 Python 3.11+ 和 Git，在 mrX `develop` 根目录执行。示例使用 `main`，正式工程建议固定完整提交 ID：
+
+```bash
+python -m pip install -r scripts/requirements.txt
+python scripts package install https://github.com/mrXena/component-xvm.git --ref main
+python scripts package status xvm --check
+python scripts kconfig
+```
+
+在 `XVM: Virtual machine` 菜单中启用 `Use XVM` 及所需功能。所有选项默认关闭。
+CMake 目标 `mrX::mrx` 会自动收集 `components/xvm/` 下的源文件；手工维护工程时递归添加该目录下的 `.c`
+文件，并将 mrX 的 `include/` 加入头文件搜索路径。
+
+### 配置选项
+
+| 配置项                                        | 类型 | 默认值 | 说明                                                                        |
+|-----------------------------------------------|------|--------|-----------------------------------------------------------------------------|
+| `MR_USE_COMPONENT_XVM`                        | bool | n      | XVM 核心总开关                                                              |
+| `MR_CFG_XVM_SYSCALL_PARAM_NUM`                | int  | 7      | 系统调用事件参数指针槽数，范围 1~64                                         |
+| `MR_USE_COMPONENT_XVM_MMIO`                   | bool | n      | 启用 MMIO 外设区域映射接口                                                  |
+| `MR_CFG_XVM_MMIO_NUM`                         | int  | 8      | 单个虚拟机实例最多注册的 MMIO 区域数，范围 1~64                             |
+| `MR_USE_COMPONENT_XVM_DEBUG`                  | bool | n      | 启用调试断点表与探针步进门控                                                |
+| `MR_CFG_XVM_BREAKPOINT_NUM`                   | int  | 16     | 每个虚拟机的地址断点槽数，范围 1~64                                         |
+| `MR_USE_COMPONENT_XVM_GDB`                    | bool | n      | 启用 GDB RSP 适配器（依赖调试器）                                           |
+| `MR_CFG_XVM_GDB_PACKET_SIZE`                  | int  | 512    | GDB 接收包缓冲字节数，范围 272~8192                                         |
+| `MR_CFG_XVM_GDB_REPLY_SIZE`                   | int  | 512    | GDB 应答缓冲字节数，范围 272~8192                                           |
+| `MR_USE_COMPONENT_XVM_RISCV32`                | bool | n      | 启用 RISC-V 32 位 ISA 后端，注册名为 `"riscv32"`                            |
+| `MR_USE_COMPONENT_XVM_RISCV32_C`              | bool | n      | 启用 RV32C 压缩指令扩展（16/32 位混合取指）                                 |
+| `MR_USE_COMPONENT_XVM_RISCV32_LOOP_ACCEL`     | bool | y      | 启用紧循环预解码加速（需同时启用 RISCV32）                                  |
+| `MR_CFG_XVM_RISCV32_LOOP_CACHE_SIZE`          | int  | 32     | 单个预解码循环块最大指令数，范围 5~64                                       |
+| `MR_CFG_XVM_RISCV32_LOOP_MISS_SIZE`           | int  | 4      | 循环负缓存条目数，范围 1~16                                                 |
+| `MR_USE_COMPONENT_XVM_RISCV32_LOOP_SHARED`    | bool | y      | 使用全局共享循环池；关闭时改用每实例私有槽                                  |
+| `MR_CFG_XVM_RISCV32_LOOP_POOL_SIZE`           | int  | 32     | 共享池循环头槽位数，范围 4~64                                               |
+| `MR_CFG_XVM_RISCV32_LOOP_ARENA_SIZE`          | int  | 256    | 共享池微操作环形 Arena 容量，范围 64~1024                                   |
+| `MR_CFG_XVM_RISCV32_LOOP_PRIVATE_SLOTS`       | int  | 1      | 关闭共享池时每实例私有循环槽数，范围 1~2                                    |
+
+也可以在工程 `packages.toml` 中声明组件并执行 `python scripts package sync`：
+
+```toml
+[packages]
+xvm = { git = "https://github.com/mrXena/component-xvm.git", ref = "main" }
+```
+
+卸载时执行 `python scripts package uninstall xvm`，然后重新运行 `python scripts kconfig`。
+
+## 快速上手
+
+内置 `"riscv32"` 通过 `MR_INIT_LEVEL_MODULE` 级别的 user-initcall 注册，启动后须先执行
+`mr_user_init()` 再初始化虚拟机：
+
+```c
+#include <mrX/components/xvm/mr_xvm.h>
+
+void run_guest(void) {
+    mr_uint8_t data[512];
+    /* ADDI a7, x0, 1; ECALL */
+    static const mr_uint8_t image[8] = {
+        0x93, 0x08, 0x10, 0x00,
+        0x73, 0x00, 0x00, 0x00,
+    };
+    mr_xvm_t xvm;
+    mr_xvm_event_t event = {0};
+
+    if (mr_xvm_init(&xvm, "riscv32", data, sizeof(data)) != 0) {
+        return;
+    }
+    /* entry >= image_size：RISCV32 将 entry 作为客户机 RAM 基址，PC 初始为 0 */
+    if (mr_xvm_load(&xvm, image, sizeof(image), 0x100) != 0) {
+        mr_xvm_del(&xvm);
+        return;
+    }
+
+    for (;;) {
+        mr_xvm_return_t er = mr_xvm_execute(&xvm, &event, 100);
+        if (er == MR_XVM_SYSCALL) {
+            /* event.syscall.nr 取自 A7，param[0..6] 取自 A0~A6 */
+            *event.syscall.ret = 0;
+            mr_xvm_resume(&xvm);
+            continue;
+        }
+        break; /* MR_XVM_NONE / MR_XVM_EXCEPT / MR_XVM_EXIT */
+    }
+    mr_xvm_del(&xvm);
+}
+```
+
+- `mr_xvm_init()` 初始化静态虚拟机并绑定 ISA，找不到 ISA 返回 `-MR_ENOENT`；`mr_xvm_create()` 在堆上一次性分配对象与 RAM。
+- `mr_xvm_load()` 清零 RAM、复位 ISA、清空断点并进入 `RUNNING`；`mr_xvm_execute()` 按步数预算驱动客户机，返回 `MR_XVM_SYSCALL`、`MR_XVM_EXCEPT`、`MR_XVM_EXIT` 或 `MR_XVM_NONE`。
+- RISCV32 约定 `A7` 为系统调用号（0 号约定为退出），`A0~A6` 对应 `event.syscall.param[0..6]`；宿主写回 `*event.syscall.ret` 并 `mr_xvm_resume()` 后，下次执行会将该值写回 `A0`。
+- 寄存器接口：`mr_xvm_reg_load()` / `mr_xvm_reg_store()`，RISCV32 中 0~31 为 `x0~x31`，32 为 `PC`；内存接口：`mr_xvm_datamem_load()` / `store()` / `map()`。
+
+完整的 API 速查、状态机、MMIO、循环缓存和自定义 ISA 说明见 [docs/xvm.md](docs/xvm.md)。
+
+## 行为与约束
+
+- **镜像与 RAM 分离**：`image` 仅保存宿主指针而不拷贝，须在运行期保持有效；RISCV32 将 `[0, image_size)` 映射为只读，`data` 缓冲开头用作 CPU/CSR 影子状态，其余部分从 `entry` 开始映射为可写 RAM。
+- **单执行者锁**：`mr_xvm_load()` 与 `mr_xvm_execute()` 通过 CAS 锁串行化；该锁不保护 `reg_*`、`datamem_*`、`interrupt` 或调试接口，调用这些接口时应确保目标已暂停或由外部串行化。
+- **对象生命周期**：跨上下文使用且可能并发调用 `mr_xvm_del()` 时，须先 `mr_xvm_get()`，用完再 `mr_xvm_put()`。
+- **调试与 GDB 无锁**：调试单元与 GDB 会话均无内部锁，必须与 `mr_xvm_execute()` 由宿主串行驱动。
+- **安全定位**：XVM 限制客户机只能访问显式映射区域，但未声明为面向恶意代码的安全沙箱，不可假定对任意不可信输入具备强隔离边界。
+
+## 详细文档
+
+- [虚拟机（XVM）](docs/xvm.md)：状态机、执行返回、内存布局、MMIO、API 速查与内部实现
+- [调试器（Debug）](docs/debug.md)：探针步进门控、断点表与回调约束
+- [GDB 桩（Gdb）](docs/gdb.md)：RSP 命令支持、会话状态与传输契约
+- [mrX 接入指南](https://github.com/mrXena/mrX/blob/develop/document/usage.md) · [包管理](https://github.com/mrXena/mrX/blob/develop/document/scripts/package/package.md)
+
+## 本地检查与 CI
+
+使用 Windows 上的 MinGW-w64 GCC（`win64` / `win32`）或 MSYS2 CLANG64（`win64-sanitizers`）。
+测试读取本仓库工作树，在独立框架快照中安装和构建，包含未提交的改动。在仓库根目录执行：
+
+```bash
+python -m pip install -r ../mrX/scripts/requirements.txt
+python ci/run.py --list
+python ci/run.py --mrx ../mrX --job win64
+```
+
+`tests/xvm.c` 覆盖核心生命周期、RV32IM/RV32C 指令、CSR/trap、中断、MMIO、循环加速以及调试器与 GDB 桩。
+GitHub Actions 在 PR 上运行 `win64`，推送、手动和每日任务运行 `win64`、`win32` 和 `win64-sanitizers`。
+工具链和缓存见 [mrX CI](https://github.com/mrXena/mrX/blob/develop/ci/README.md)，本组件验证说明见 [ci/README.md](ci/README.md)。

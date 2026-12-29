@@ -1,0 +1,13 @@
+[package]
+name = "xvm"
+version = "1.0.0"
+description = "Extensible virtual machine for mrX"
+authors = ["MacRsh"]
+license = "Apache-2.0"
+repository = "https://github.com/mrXena/component-xvm"
+
+[files]
+"README.md" = "components/xvm/README.md"
+"include" = "include/mrX/components/xvm"
+"src" = "components/xvm"
+"docs" = "components/xvm/docs"
