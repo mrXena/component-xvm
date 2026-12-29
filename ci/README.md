@@ -35,8 +35,8 @@ python ci/run.py
 
 PR：`win64`。推送、手动和每日任务：`win64, win32, win64-sanitizers`。
 定时使用 mrX `develop`，其他运行使用组织设定的框架版本。组织变量 `MRX_CI_REF`
-应设置为包含 `component-xvm` 集成支持的 mrX 完整提交 SHA；未设置时使用工作流固定的
-[`f9d79c5`](https://github.com/mrXena/mrX/commit/f9d79c5808039bf1a8598566e381deebb44b9561)。
+应设置为包含按 ISA 拆分安装支持的 mrX 完整提交 SHA；未设置时使用工作流固定的
+[`d3572d2`](https://github.com/mrXena/mrX/commit/d3572d2a3b58e66934430e836a26d9e03aca9b2a)。
 工具链和缓存见 [mrX CI](https://github.com/mrXena/mrX/blob/develop/ci/README.md)。
 
 ## 排查失败
