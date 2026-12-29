@@ -35,27 +35,48 @@
 
 ## 快速上手
 
+客户机固件由配套 ISA 包 [isa/riscv32](../isa/riscv32/README.md) 中的模板和工具链生成。
+编辑 `isa/riscv32/Project/User/main.c`，例如发起一次 1 号系统调用：
+
+```c
+#include "Core/riscv32.h"
+#include "Lib/syscall.h"
+
+int main(void) {
+    return syscall1(1, 9); /* 触发 MR_XVM_SYSCALL，宿主返回值写回 a0 */
+}
+```
+
+在 `isa/riscv32/Project` 目录构建并转换固件（默认 RV32IM；启用
+`MR_USE_COMPONENT_XVM_RISCV32_C` 时使用 `firmware-c`）：
+
+```bat
+cd isa\riscv32\Project
+StartBuild.bat firmware
+python Tools\bin2c.py Firmware\Project.bin guest_image.h
+```
+
+`Project/Firmware/Project.bin` 是模板和 `Compiler/riscv-none-elf-gcc` 生成的镜像；
+`guest_image.h` 提供 `guest_image[]` 与 `GUEST_IMAGE_SIZE`。模板链接脚本约定 FLASH 从
+`0x00000000` 开始、RAM 从 `0x20000000` 开始。
+
 内置 `"riscv32"` 通过 `MR_INIT_LEVEL_MODULE` 级别的 user-initcall 注册，启动后须先执行
 `mr_user_init()` 再初始化虚拟机：
 
 ```c
 #include <mrX/components/xvm/mr_xvm.h>
+#include "guest_image.h" /* 由 Firmware/Project.bin 生成 */
 
 void run_guest(void) {
-    mr_uint8_t data[512];
-    /* ADDI a7, x0, 1; ECALL */
-    static const mr_uint8_t image[8] = {
-        0x93, 0x08, 0x10, 0x00,
-        0x73, 0x00, 0x00, 0x00,
-    };
+    mr_uint8_t data[2048];
     mr_xvm_t xvm;
     mr_xvm_event_t event = {0};
 
     if (mr_xvm_init(&xvm, "riscv32", data, sizeof(data)) != 0) {
         return;
     }
-    /* entry >= image_size：RISCV32 将 entry 作为客户机 RAM 基址，PC 初始为 0 */
-    if (mr_xvm_load(&xvm, image, sizeof(image), 0x100) != 0) {
+    /* entry 与 linker.ld 的 RAM 起始地址一致；data 开头保存 RISCV32 core_t */
+    if (mr_xvm_load(&xvm, guest_image, GUEST_IMAGE_SIZE, 0x20000000UL) != 0) {
         mr_xvm_del(&xvm);
         return;
     }
@@ -64,7 +85,7 @@ void run_guest(void) {
         mr_xvm_return_t er = mr_xvm_execute(&xvm, &event, 100);
         if (er == MR_XVM_SYSCALL) {
             /* event.syscall.nr 取自 A7，param[0..6] 取自 A0~A6 */
-            *event.syscall.ret = 0;
+            *event.syscall.ret = 42;
             mr_xvm_resume(&xvm);
             continue;
         }

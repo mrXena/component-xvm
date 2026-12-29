@@ -102,27 +102,50 @@ Uninstall with `python scripts package uninstall xvm-isa-riscv32` and
 
 ## Quick start
 
-The built-in `"riscv32"` backend registers itself through a user initcall at
-`MR_INIT_LEVEL_MODULE`. Call `mr_user_init()` before creating a VM:
+Generate guest firmware with the template and toolchain in the companion ISA
+package. Edit `isa/riscv32/Project/User/main.c`, for example to issue syscall 1:
+
+```c
+#include "Core/riscv32.h"
+#include "Lib/syscall.h"
+
+int main(void) {
+    return syscall1(1, 9); /* triggers MR_XVM_SYSCALL; host reply returns in a0 */
+}
+```
+
+Build the firmware from `isa/riscv32/Project` (RV32IM by default; use
+`firmware-c` when `MR_USE_COMPONENT_XVM_RISCV32_C` is enabled), then convert the
+binary into a header for the host project with `Tools/bin2c.py`:
+
+```bat
+cd isa\riscv32\Project
+StartBuild.bat firmware
+python Tools\bin2c.py Firmware\Project.bin guest_image.h
+```
+
+`StartBuild.bat` uses the bundled `Compiler/riscv-none-elf-gcc` to produce
+`Project/Firmware/Project.bin`; `guest_image.h` provides `guest_image[]` and
+`GUEST_IMAGE_SIZE`. The template linker script places FLASH at `0x00000000` and
+RAM at `0x20000000`.
+
+Call `mr_user_init()` first (the `"riscv32"` backend registers itself through a
+user initcall at `MR_INIT_LEVEL_MODULE`), then initialize and run the VM:
 
 ```c
 #include <mrX/components/xvm/mr_xvm.h>
+#include "guest_image.h" /* generated from Firmware/Project.bin */
 
 void run_guest(void) {
-    mr_uint8_t data[512];
-    /* ADDI a7, x0, 1; ECALL */
-    static const mr_uint8_t image[8] = {
-        0x93, 0x08, 0x10, 0x00,
-        0x73, 0x00, 0x00, 0x00,
-    };
+    mr_uint8_t data[2048];
     mr_xvm_t xvm;
     mr_xvm_event_t event = {0};
 
     if (mr_xvm_init(&xvm, "riscv32", data, sizeof(data)) != 0) {
         return;
     }
-    /* entry >= image_size: RISCV32 uses entry as the guest RAM base with PC 0 */
-    if (mr_xvm_load(&xvm, image, sizeof(image), 0x100) != 0) {
+    /* entry matches the linker.ld RAM origin; data begins with RISCV32 core_t */
+    if (mr_xvm_load(&xvm, guest_image, GUEST_IMAGE_SIZE, 0x20000000UL) != 0) {
         mr_xvm_del(&xvm);
         return;
     }
@@ -131,7 +154,7 @@ void run_guest(void) {
         mr_xvm_return_t er = mr_xvm_execute(&xvm, &event, 100);
         if (er == MR_XVM_SYSCALL) {
             /* event.syscall.nr comes from A7; param[0..6] from A0~A6 */
-            *event.syscall.ret = 0;
+            *event.syscall.ret = 42;
             mr_xvm_resume(&xvm);
             continue;
         }

@@ -33,7 +33,9 @@ xvm-isa-riscv32/                  # component-xvm/isa/riscv32/
     │   └── riscv32_it.c          # 异常与中断处理实现
     ├── CMakeLists.txt
     ├── CMakePresets.json
-    └── StartBuild.bat            # Windows 一键构建脚本
+    ├── StartBuild.bat            # Windows 一键构建脚本
+    └── Tools/
+        └── bin2c.py              # 将 Firmware/Project.bin 转为 C 头文件
 ```
 
 ## 内存与外设映射
@@ -77,6 +79,23 @@ cmake --build --preset firmware
 1. CMake 缓存变量：`-DRISCV_TOOLCHAIN_DIR=<path>`
 2. 环境变量：`RISCV_TOOLCHAIN_DIR`
 3. 默认路径：`Compiler/riscv-none-elf-gcc`
+
+## 在 XVM 中加载
+
+`StartBuild.bat` 生成的 `Project/Firmware/Project.bin` 可直接作为 XVM 镜像：
+
+- `image` 指向 `Project.bin` 字节内容，RISCV32 将 `[0, image_size)` 映射为只读 FLASH；
+- `mr_xvm_load(..., entry)` 的 `entry` 传 `0x20000000`，与 `Project/Ld/linker.ld` 的 RAM 起始地址一致；
+- XVM 的 `data` 缓冲在开头 `core_t` 之后提供客户机 RAM，需覆盖模板的 1 KB RAM（例如 `mr_uint8_t data[2048]`）；
+- 可用 `Tools/bin2c.py` 把固件转换成宿主工程可包含的 C 头文件：
+
+```bat
+cd Project
+python Tools\bin2c.py Firmware\Project.bin guest_image.h
+```
+
+生成的 `guest_image.h` 提供 `guest_image[]` 与 `GUEST_IMAGE_SIZE`，宿主加载示例见
+[组件快速上手](../../README.md#快速上手)。
 
 ## 中断与系统调用
 
