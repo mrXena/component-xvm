@@ -48,7 +48,7 @@ call_main:
     call SystemInit
     call main
 
-    /* Exit XVM cleanly via syscall 0 (MR_XVM_EXIT) */
+    /* Exit XVM cleanly via syscall 0 (MR_XVM_RETURN_EXIT) */
     .globl _exit
 _exit:
     li a7, 0

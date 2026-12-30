@@ -202,35 +202,35 @@ mr_xvm_return_t mr_xvm_execute(mr_xvm_t *xvm, mr_xvm_event_t *event,
     if (ret != 0) {
         /* Check whether XVM is dying */
         if (ret == (-MR_ENOENT)) {
-            return MR_XVM_EXIT;
+            return MR_XVM_RETURN_EXIT;
         }
         event->none.step = 0;
-        return MR_XVM_NONE;
+        return MR_XVM_RETURN_NONE;
     }
 
     /* Check whether xvm is ready */
     if (mr_atomic_load(&xvm->status) != MR_XVM_STATUS_RUNNING) {
         event->none.step = 0;
-        exec_ret = MR_XVM_NONE;
+        exec_ret = MR_XVM_RETURN_NONE;
         goto _exit;
     }
 
 #if defined(MR_USE_COMPONENT_XVM_DEBUG)
     /* Clamp the step when a probe is attached */
     if (mr_xvm_debug_probe_enter(xvm, &step, event)) {
-        exec_ret = MR_XVM_NONE;
+        exec_ret = MR_XVM_RETURN_NONE;
         goto _exit;
     }
 #endif /* defined(MR_USE_COMPONENT_XVM_DEBUG) */
 
     /* Execute XVM */
     exec_ret = xvm->isa->ops->execute(xvm, event, step);
-    if (exec_ret == MR_XVM_NONE) {
+    if (exec_ret == MR_XVM_RETURN_NONE) {
         /* Continue */
-    } else if (exec_ret == MR_XVM_SYSCALL) {
+    } else if (exec_ret == MR_XVM_RETURN_SYSCALL) {
         /* Syscall */
         mr_atomic_store(&xvm->status, MR_XVM_STATUS_PAUSED);
-    } else if (exec_ret == MR_XVM_EXCEPT) {
+    } else if (exec_ret == MR_XVM_RETURN_EXCEPT) {
         /* Exception */
         mr_atomic_store(&xvm->status, MR_XVM_STATUS_EXCEPT);
     } else {

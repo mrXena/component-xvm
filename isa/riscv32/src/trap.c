@@ -27,7 +27,7 @@ mr_xvm_return_t xvm_riscv32_syscall_handle(core_t *core,
     /* A7 = syscall number */
     event->syscall.nr = CORE_REG_X(core, 17);
     if (event->syscall.nr == 0U) {
-        return MR_XVM_EXIT;
+        return MR_XVM_RETURN_EXIT;
     }
 
     /* A0 = ret */
@@ -44,7 +44,7 @@ mr_xvm_return_t xvm_riscv32_syscall_handle(core_t *core,
         event->syscall.param[i] = &core->syscall.param[i];
     }
     core->syscall.pending = MR_TRUE;
-    return MR_XVM_SYSCALL;
+    return MR_XVM_RETURN_SYSCALL;
 }
 
 static mr_bool_t trap_enter_cause(core_t *core, mr_uint32_t mcause,

@@ -8,6 +8,12 @@ repository = "https://github.com/mrXena/component-xvm"
 
 [files]
 "README.md" = "components/xvm/README.md"
+"README_en.md" = "components/xvm/README_en.md"
+"LICENSE" = "components/xvm/LICENSE"
+"documents" = "components/xvm/documents"
 "include" = "include/mrX/components/xvm"
 "src" = "components/xvm"
-"docs" = "components/xvm/docs"
+"scripts/vidlc" = { to = "components/xvm/scripts/vidlc", exclude = ["__pycache__"] }
+
+[scripts]
+vidlc = { plugin = "components/xvm/scripts/vidlc" }

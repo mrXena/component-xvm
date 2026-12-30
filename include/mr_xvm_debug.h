@@ -130,7 +130,7 @@ mr_bool_t mr_xvm_debug_probe_enter(struct mr_xvm *xvm, mr_uint32_t *step,
  * @param xvm The XVM.
  * @param exec_ret The return from ISA execute.
  * @param event The XVM event from ISA execute.
- * @return MR_XVM_NONE when a debug stop is hidden, otherwise exec_ret.
+ * @return MR_XVM_RETURN_NONE when a debug stop is hidden, otherwise exec_ret.
  *
  * @note For internal use. Called by mr_xvm_execute after ISA execute. Holds
  * the target, restores RUNNING, and notifies the probe.

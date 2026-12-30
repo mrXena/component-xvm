@@ -1,0 +1,44 @@
+/* SPDX-License-Identifier: Apache-2.0 */
+#include "Call/file.h"
+#include "Call/sys.h"
+#include "Lib/syscall.h"
+
+void _start(void) {
+    uint8_t data[8];
+    static const call_file_open_param_t open
+        = {"/tmp/x", CALL_CASE_file_mode_write};
+    call_file_open_result_t fd;
+    static const call_file_write_param_t write
+        = {42, (const uint8_t *)"abc", 3};
+    call_file_write_result_t written;
+    static const call_file_seek_param_t seek = {42, -3, 1};
+    call_file_seek_result_t pos;
+    call_file_read_param_t read = {42, data, sizeof(data)};
+    call_file_read_result_t count;
+    call_file_info_t info;
+    call_file_stat_param_t stat = {42, &info};
+    call_file_stat_result_t status;
+    static const call_file_close_param_t close = {42};
+    call_file_close_result_t closed;
+    static const call_sys_narrow_param_t narrow
+        = {-128, 255, -32768, 65535, -123, 0xfedcba98, 1, 1.5};
+    call_sys_narrow_result_t result;
+
+    data[3] = 0xaa;
+    call_file_open(&open, &fd);
+    call_file_write(&write, &written);
+    call_file_seek(&seek, &pos);
+    call_file_read(&read, &count);
+    call_file_stat(&stat, &status);
+    call_file_close(&close, &closed);
+    call_sys_narrow(&narrow, &result);
+    call_sys_ping();
+    if (fd.fd != 42 || written.size != 3 || pos.position != 0x100000002LL
+        || count.size != 3 || data[0] != 'a' || data[1] != 'b' || data[2] != 'c'
+        || data[3] != 0xaa || status.status || info.length != 3
+        || info.mode_bits != CALL_CASE_file_mode_read || closed.status
+        || !result.ok || result.code != CALL_CASE_sys_state_ready) {
+        syscall_exit(1);
+    }
+    syscall_exit(0);
+}

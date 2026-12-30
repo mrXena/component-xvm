@@ -31,9 +31,8 @@ config MR_USE_COMPONENT_XVM_RISCV32_LOOP_ACCEL
     help
         Enable backward-branch tight-loop acceleration in the RISC-V32
         interpreter. Recognizes common loop idioms (delay, fill, sum, copy)
-        and caches a pre-decoded micro-op block (including inlined leaf calls)
-        in core_t for general tight loops. Disable to minimize core_t RAM and
-        code size.
+        and caches pre-decoded micro-ops for general tight loops, including
+        inlined leaf calls. Disable to minimize RAM and code size.
 
 config MR_CFG_XVM_RISCV32_LOOP_CACHE_SIZE
     depends on MR_USE_COMPONENT_XVM_RISCV32_LOOP_ACCEL
@@ -54,7 +53,7 @@ config MR_CFG_XVM_RISCV32_LOOP_MISS_SIZE
     range 1 16
     help
         Number of recently rejected backward-branch PCs remembered to avoid
-        repeated pre-check and build attempts on non-accelerable loops such
+        repeated decode attempts on non-accelerable loops such
         as outer loops or dynamic indirect-call loops.
 
 config MR_USE_COMPONENT_XVM_RISCV32_LOOP_SHARED
@@ -63,10 +62,9 @@ config MR_USE_COMPONENT_XVM_RISCV32_LOOP_SHARED
     default y
     help
         Store pre-decoded tight-loop blocks in a fixed-size shared Clock pool
-        keyed by read-only binary image identity and branch PC instead of
-        embedding a private loop cache in every core_t instance. Reduces
-        per-instance RAM and accelerates multi-hotspot and multi-instance
-        workloads.
+        keyed by read-only binary image identity and branch PC. Each core
+        keeps a local copy of the last loop idiom or decoded block of up to
+        four micro-ops so repeated hits do not need the shared lock.
 
 config MR_CFG_XVM_RISCV32_LOOP_POOL_SIZE
     depends on MR_USE_COMPONENT_XVM_RISCV32_LOOP_SHARED

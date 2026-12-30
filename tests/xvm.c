@@ -6,7 +6,7 @@
  * @date 2024-09-06        Codex        First version
  */
 
-#include <mrX/test/mr_test.h>
+#include <mrX/tests/mr_test.h>
 #if defined(MR_USE_TEST)
 #if defined(MR_USE_COMPONENT_XVM_RISCV32)
 #include <mrX/libc/mr_string.h>
@@ -50,6 +50,32 @@ static mr_err_t test_xvm_prepare(mr_xvm_t *xvm, mr_uint8_t *data,
 
 static const mr_xvm_isa_ops_t test_xvm_empty_ops = {0};
 
+#if defined(MR_USE_COMPONENT_XVM_MARSHAL)
+static mr_err_t test_xvm_marshal(mr_xvm_t *xvm, mr_xvm_syscall_t *syscall) {
+    if (mr_xvm_status(xvm) != MR_XVM_STATUS_PAUSED || syscall->nr != 1) {
+        return -MR_EINVAL;
+    }
+    *syscall->ret = *syscall->param[0] + 33;
+    return 0;
+}
+
+MR_TEST(xvm, isa_marshal_init) {
+    mr_xvm_isa_t isa
+        = MR_XVM_ISA_INIT("test-marshal", &test_xvm_empty_ops, MR_NULL);
+    mr_err_t ret;
+
+    mr_xvm_isa_marshal_set(&isa, test_xvm_marshal);
+    MR_TEST_ASSERT_EQ_INT(isa.marshal == test_xvm_marshal, 1);
+    MR_TEST_ASSERT_EQ_INT(mr_xvm_isa_del(&isa), 0);
+    ret = mr_xvm_isa_init(&isa, "test-marshal", &test_xvm_empty_ops, MR_NULL);
+    MR_TEST_ASSERT_EQ_INT(ret, 0);
+    MR_TEST_ASSERT_EQ_PTR(isa.marshal, MR_NULL);
+    mr_xvm_isa_marshal_set(&isa, test_xvm_marshal);
+    MR_TEST_ASSERT_EQ_INT(isa.marshal == test_xvm_marshal, 1);
+    MR_TEST_ASSERT_EQ_INT(mr_xvm_isa_del(&isa), 0);
+}
+#endif /* defined(MR_USE_COMPONENT_XVM_MARSHAL) */
+
 MR_TEST(xvm, invalid_lifecycle_and_isa_registry) {
     mr_uint8_t data[TEST_XVM_DATA_SIZE];
     mr_xvm_isa_t *found;
@@ -58,7 +84,11 @@ MR_TEST(xvm, invalid_lifecycle_and_isa_registry) {
     mr_err_t ret;
 
     /* Check lifecycle and ISA errors */
-    isa = (mr_xvm_isa_t)MR_XVM_ISA_INIT("test-empty", &test_xvm_empty_ops, MR_NULL);
+    isa = (mr_xvm_isa_t)MR_XVM_ISA_INIT("test-empty", &test_xvm_empty_ops,
+                                        MR_NULL);
+#if defined(MR_USE_COMPONENT_XVM_MARSHAL)
+    MR_TEST_ASSERT_EQ_PTR(isa.marshal, MR_NULL);
+#endif /* defined(MR_USE_COMPONENT_XVM_MARSHAL) */
 
     /* Unknown ISA and zero-sized allocation are rejected. */
     ret = mr_xvm_init(&xvm, "missing", data, sizeof(data));
@@ -145,20 +175,35 @@ MR_TEST(xvm, execute_arithmetic_and_syscall) {
     MR_TEST_ASSERT_EQ_INT(ret, 0);
 
     /* Load XVM register */
-    MR_TEST_ASSERT_EQ_INT(mr_xvm_execute(&xvm, &event, 2), MR_XVM_NONE);
+    MR_TEST_ASSERT_EQ_INT(mr_xvm_execute(&xvm, &event, 2), MR_XVM_RETURN_NONE);
     MR_TEST_ASSERT_EQ_UINT(event.none.step, 2);
     ret = mr_xvm_reg_load(&xvm, 2, &value);
     MR_TEST_ASSERT_EQ_INT(ret, 0);
     MR_TEST_ASSERT_EQ_UINT(value, 12);
 
     /* Execute XVM */
-    MR_TEST_ASSERT_EQ_INT(mr_xvm_execute(&xvm, &event, 1), MR_XVM_SYSCALL);
+    MR_TEST_ASSERT_EQ_INT(mr_xvm_execute(&xvm, &event, 1),
+                          MR_XVM_RETURN_SYSCALL);
     MR_TEST_ASSERT_EQ_UINT(event.syscall.nr, 1);
     MR_TEST_ASSERT_EQ_INT(mr_xvm_status(&xvm), MR_XVM_STATUS_PAUSED);
     MR_TEST_ASSERT_EQ_UINT(*event.syscall.param[0], 9);
 
-    /* Write the syscall result back before resuming execution. */
+#if defined(MR_USE_COMPONENT_XVM_MARSHAL)
+    /* Dispatch through a local ISA without modifying the registered ISA. */
+    {
+        mr_xvm_isa_t *original = xvm.isa;
+        mr_xvm_isa_t isa = MR_XVM_ISA_INIT("test", original->ops, MR_NULL);
+        xvm.isa = &isa;
+        MR_TEST_ASSERT_EQ_INT(mr_xvm_syscall(&xvm, &event.syscall), -MR_ENOSYS);
+        mr_xvm_isa_marshal_set(&isa, test_xvm_marshal);
+        MR_TEST_ASSERT_EQ_INT(mr_xvm_syscall(&xvm, &event.syscall), 0);
+        xvm.isa = original;
+        MR_TEST_ASSERT_EQ_INT(mr_xvm_isa_del(&isa), 0);
+    }
+#else
     *event.syscall.ret = 42;
+#endif /* defined(MR_USE_COMPONENT_XVM_MARSHAL) */
+    MR_TEST_ASSERT_EQ_INT(mr_xvm_status(&xvm), MR_XVM_STATUS_PAUSED);
     ret = mr_xvm_resume(&xvm);
     MR_TEST_ASSERT_EQ_INT(ret, 0);
     mr_xvm_execute(&xvm, &event, 0);
@@ -222,7 +267,7 @@ MR_TEST(xvm, exception_pause_resume_and_interrupt) {
     ret = mr_xvm_pause(&xvm);
     MR_TEST_ASSERT_EQ_INT(ret, 0);
     MR_TEST_ASSERT_EQ_INT(mr_xvm_status(&xvm), MR_XVM_STATUS_PAUSED);
-    MR_TEST_ASSERT_EQ_INT(mr_xvm_execute(&xvm, &event, 1), MR_XVM_NONE);
+    MR_TEST_ASSERT_EQ_INT(mr_xvm_execute(&xvm, &event, 1), MR_XVM_RETURN_NONE);
     MR_TEST_ASSERT_EQ_UINT(event.none.step, 0);
 
     /* Resume XVM */
@@ -234,7 +279,8 @@ MR_TEST(xvm, exception_pause_resume_and_interrupt) {
     MR_TEST_ASSERT_EQ_INT(mr_xvm_interrupt(&xvm, 1, MR_FALSE), 0);
 
     /* Execute XVM */
-    MR_TEST_ASSERT_EQ_INT(mr_xvm_execute(&xvm, &event, 1), MR_XVM_EXCEPT);
+    MR_TEST_ASSERT_EQ_INT(mr_xvm_execute(&xvm, &event, 1),
+                          MR_XVM_RETURN_EXCEPT);
     MR_TEST_ASSERT_EQ_UINT(event.except.nr, MR_XVM_EXCEPT_NR_ILLEGAL);
     MR_TEST_ASSERT_EQ_INT(mr_xvm_status(&xvm), MR_XVM_STATUS_EXCEPT);
 
@@ -295,7 +341,7 @@ MR_TEST(xvm, riscv32_integer_and_control_flow) {
     test_xvm_image_word(image, 12, test_xvm_u(0x12345000, 11, 0x37));
     ret = test_xvm_prepare(&xvm, data, image, sizeof(image));
     MR_TEST_ASSERT_EQ_INT(ret, 0);
-    MR_TEST_ASSERT_EQ_INT(mr_xvm_execute(&xvm, &event, 12), MR_XVM_NONE);
+    MR_TEST_ASSERT_EQ_INT(mr_xvm_execute(&xvm, &event, 12), MR_XVM_RETURN_NONE);
 
     /* Load XVM register */
     MR_TEST_ASSERT_EQ_INT(mr_xvm_reg_load(&xvm, 3, &value), 0);
@@ -347,7 +393,7 @@ MR_TEST(xvm, riscv32_load_store_and_faults) {
     /* Prepare test context */
     ret = test_xvm_prepare(&xvm, data, image, sizeof(image));
     MR_TEST_ASSERT_EQ_INT(ret, 0);
-    MR_TEST_ASSERT_EQ_INT(mr_xvm_execute(&xvm, &event, 11), MR_XVM_NONE);
+    MR_TEST_ASSERT_EQ_INT(mr_xvm_execute(&xvm, &event, 11), MR_XVM_RETURN_NONE);
     MR_TEST_ASSERT_EQ_INT(mr_xvm_reg_load(&xvm, 3, &value), 0);
     MR_TEST_ASSERT_EQ_UINT(value, 0xffffff80U);
     MR_TEST_ASSERT_EQ_INT(mr_xvm_reg_load(&xvm, 4, &value), 0);
@@ -367,7 +413,8 @@ MR_TEST(xvm, riscv32_load_store_and_faults) {
     test_xvm_image_word(image, 1, test_xvm_i(0, 1, 1, 2, 0x03));
     ret = test_xvm_prepare(&xvm, data, image, 8);
     MR_TEST_ASSERT_EQ_INT(ret, 0);
-    MR_TEST_ASSERT_EQ_INT(mr_xvm_execute(&xvm, &event, 2), MR_XVM_EXCEPT);
+    MR_TEST_ASSERT_EQ_INT(mr_xvm_execute(&xvm, &event, 2),
+                          MR_XVM_RETURN_EXCEPT);
     MR_TEST_ASSERT_EQ_UINT(event.except.nr, MR_XVM_EXCEPT_NR_ALIGN);
     MR_TEST_ASSERT_EQ_INT(mr_xvm_del(&xvm), 0);
 }
@@ -393,7 +440,7 @@ MR_TEST(xvm, riscv32_csr_counter_and_mret) {
     /* Prepare test context */
     ret = test_xvm_prepare(&xvm, data, image, 24);
     MR_TEST_ASSERT_EQ_INT(ret, 0);
-    MR_TEST_ASSERT_EQ_INT(mr_xvm_execute(&xvm, &event, 5), MR_XVM_NONE);
+    MR_TEST_ASSERT_EQ_INT(mr_xvm_execute(&xvm, &event, 5), MR_XVM_RETURN_NONE);
     MR_TEST_ASSERT_EQ_INT(mr_xvm_reg_load(&xvm, 2, &value), 0);
     MR_TEST_ASSERT_EQ_UINT(value, 0);
     MR_TEST_ASSERT_EQ_INT(mr_xvm_reg_load(&xvm, 3, &value), 0);
@@ -416,7 +463,7 @@ MR_TEST(xvm, riscv32_csr_counter_and_mret) {
     MR_TEST_ASSERT_EQ_INT(ret, 0);
     ret = mr_xvm_reg_store(&xvm, 32, 20);
     MR_TEST_ASSERT_EQ_INT(ret, 0);
-    MR_TEST_ASSERT_EQ_INT(mr_xvm_execute(&xvm, &event, 6), MR_XVM_NONE);
+    MR_TEST_ASSERT_EQ_INT(mr_xvm_execute(&xvm, &event, 6), MR_XVM_RETURN_NONE);
     MR_TEST_ASSERT_EQ_INT(mr_xvm_reg_load(&xvm, 32, &value), 0);
     MR_TEST_ASSERT_EQ_UINT(value, 0x34);
     MR_TEST_ASSERT_EQ_INT(mr_xvm_reg_load(&xvm, 7, &value), 0);
@@ -448,7 +495,7 @@ MR_TEST(xvm, riscv32_jump_and_external_interrupt) {
     test_xvm_image_word(image, 2, test_xvm_i(7, 0, 0, 3, 0x13));
     ret = test_xvm_prepare(&xvm, data, image, sizeof(image));
     MR_TEST_ASSERT_EQ_INT(ret, 0);
-    MR_TEST_ASSERT_EQ_INT(mr_xvm_execute(&xvm, &event, 2), MR_XVM_NONE);
+    MR_TEST_ASSERT_EQ_INT(mr_xvm_execute(&xvm, &event, 2), MR_XVM_RETURN_NONE);
     MR_TEST_ASSERT_EQ_INT(mr_xvm_reg_load(&xvm, 1, &value), 0);
     MR_TEST_ASSERT_EQ_UINT(value, 4);
     MR_TEST_ASSERT_EQ_INT(mr_xvm_reg_load(&xvm, 2, &value), 0);
@@ -489,12 +536,12 @@ MR_TEST(xvm, riscv32_jump_and_external_interrupt) {
     test_xvm_image_word(image, 19, test_xvm_i(REG_CSR_MCAUSE, 0, 2, 5, 0x73));
     ret = test_xvm_prepare(&xvm, data, image, sizeof(image));
     MR_TEST_ASSERT_EQ_INT(ret, 0);
-    MR_TEST_ASSERT_EQ_INT(mr_xvm_execute(&xvm, &event, 12), MR_XVM_NONE);
+    MR_TEST_ASSERT_EQ_INT(mr_xvm_execute(&xvm, &event, 12), MR_XVM_RETURN_NONE);
     MR_TEST_ASSERT_EQ_INT(mr_xvm_interrupt(&xvm, 11, MR_TRUE), 0);
-    MR_TEST_ASSERT_EQ_INT(mr_xvm_execute(&xvm, &event, 1), MR_XVM_NONE);
+    MR_TEST_ASSERT_EQ_INT(mr_xvm_execute(&xvm, &event, 1), MR_XVM_RETURN_NONE);
     MR_TEST_ASSERT_EQ_INT(mr_xvm_reg_load(&xvm, 32, &value), 0);
     MR_TEST_ASSERT_EQ_UINT(value, 0x4c);
-    MR_TEST_ASSERT_EQ_INT(mr_xvm_execute(&xvm, &event, 1), MR_XVM_NONE);
+    MR_TEST_ASSERT_EQ_INT(mr_xvm_execute(&xvm, &event, 1), MR_XVM_RETURN_NONE);
     MR_TEST_ASSERT_EQ_INT(mr_xvm_reg_load(&xvm, 5, &value), 0);
     MR_TEST_ASSERT_EQ_UINT(value, REG_MCAUSE_MEI_INTR);
 
@@ -534,7 +581,7 @@ MR_TEST(xvm, riscv32_mul_div_and_system) {
     /* Prepare test context */
     ret = test_xvm_prepare(&xvm, data, image, 68);
     MR_TEST_ASSERT_EQ_INT(ret, 0);
-    MR_TEST_ASSERT_EQ_INT(mr_xvm_execute(&xvm, &event, 17), MR_XVM_NONE);
+    MR_TEST_ASSERT_EQ_INT(mr_xvm_execute(&xvm, &event, 17), MR_XVM_RETURN_NONE);
     MR_TEST_ASSERT_EQ_INT(mr_xvm_reg_load(&xvm, 3, &value), 0);
     MR_TEST_ASSERT_EQ_UINT(value, 60);
     MR_TEST_ASSERT_EQ_INT(mr_xvm_reg_load(&xvm, 7, &value), 0);
@@ -570,7 +617,8 @@ MR_TEST(xvm, riscv32_upper_immediate_and_jalr) {
     test_xvm_image_word(image, 6, 0x00100073U);
     ret = test_xvm_prepare(&xvm, data, image, 28);
     MR_TEST_ASSERT_EQ_INT(ret, 0);
-    MR_TEST_ASSERT_EQ_INT(mr_xvm_execute(&xvm, &event, 6), MR_XVM_EXCEPT);
+    MR_TEST_ASSERT_EQ_INT(mr_xvm_execute(&xvm, &event, 6),
+                          MR_XVM_RETURN_EXCEPT);
     MR_TEST_ASSERT_EQ_INT(mr_xvm_reg_load(&xvm, 1, &value), 0);
     MR_TEST_ASSERT_EQ_UINT(value, 0x12345000U);
     MR_TEST_ASSERT_EQ_INT(mr_xvm_reg_load(&xvm, 2, &value), 0);
@@ -619,7 +667,7 @@ MR_TEST(xvm, riscv32_integer_variants_and_branches) {
     /* Prepare test context */
     ret = test_xvm_prepare(&xvm, data, image, 80);
     MR_TEST_ASSERT_EQ_INT(ret, 0);
-    MR_TEST_ASSERT_EQ_INT(mr_xvm_execute(&xvm, &event, 20), MR_XVM_EXIT);
+    MR_TEST_ASSERT_EQ_INT(mr_xvm_execute(&xvm, &event, 20), MR_XVM_RETURN_EXIT);
     MR_TEST_ASSERT_EQ_INT(mr_xvm_reg_load(&xvm, 3, &value), 0);
     MR_TEST_ASSERT_EQ_UINT(value, 0x5aU);
     MR_TEST_ASSERT_EQ_INT(mr_xvm_reg_load(&xvm, 8, &value), 0);
@@ -645,7 +693,8 @@ MR_TEST(xvm, riscv32_integer_variants_and_branches) {
         MR_TEST_ASSERT_EQ_INT(ret, 0);
         ret = mr_xvm_reg_store(&xvm, 2, 2);
         MR_TEST_ASSERT_EQ_INT(ret, 0);
-        MR_TEST_ASSERT_EQ_INT(mr_xvm_execute(&xvm, &event, 2), MR_XVM_NONE);
+        MR_TEST_ASSERT_EQ_INT(mr_xvm_execute(&xvm, &event, 2),
+                              MR_XVM_RETURN_NONE);
         MR_TEST_ASSERT_EQ_INT(mr_xvm_del(&xvm), 0);
     }
 }
@@ -678,7 +727,7 @@ MR_TEST(xvm, riscv32_csr_register_matrix) {
     /* Prepare test context */
     ret = test_xvm_prepare(&xvm, data, image, 72);
     MR_TEST_ASSERT_EQ_INT(ret, 0);
-    MR_TEST_ASSERT_EQ_INT(mr_xvm_execute(&xvm, &event, 18), MR_XVM_EXIT);
+    MR_TEST_ASSERT_EQ_INT(mr_xvm_execute(&xvm, &event, 18), MR_XVM_RETURN_EXIT);
 
     /* Target register numbers are 0-32; CSR addresses are rejected */
     ret = mr_xvm_reg_load(&xvm, REG_CSR_MSTATUS, &value);
@@ -741,7 +790,7 @@ MR_TEST(xvm, riscv32_mmio_interrupt_registers) {
     MR_TEST_ASSERT_EQ_INT(ret, 0);
     MR_TEST_ASSERT_EQ_INT(mr_xvm_interrupt(&xvm, 3, MR_TRUE), 0);
     MR_TEST_ASSERT_EQ_INT(mr_xvm_interrupt(&xvm, 5, MR_TRUE), 0);
-    MR_TEST_ASSERT_EQ_INT(mr_xvm_execute(&xvm, &event, 20), MR_XVM_EXIT);
+    MR_TEST_ASSERT_EQ_INT(mr_xvm_execute(&xvm, &event, 20), MR_XVM_RETURN_EXIT);
     MR_TEST_ASSERT_EQ_INT(mr_xvm_reg_load(&xvm, 6, &value), 0);
     MR_TEST_EXPECT_EQ_UINT(value, (1U << 3) | (1U << 5));
     MR_TEST_ASSERT_EQ_INT(mr_xvm_reg_load(&xvm, 7, &value), 0);
@@ -770,7 +819,7 @@ MR_TEST(xvm, riscv32_mmio_interrupt_registers) {
     test_xvm_image_word(image, 9, test_xvm_i(REG_CSR_MCAUSE, 0, 2, 5, 0x73));
     ret = test_xvm_prepare(&xvm, data, image, 40);
     MR_TEST_ASSERT_EQ_INT(ret, 0);
-    MR_TEST_ASSERT_EQ_INT(mr_xvm_execute(&xvm, &event, 11), MR_XVM_NONE);
+    MR_TEST_ASSERT_EQ_INT(mr_xvm_execute(&xvm, &event, 11), MR_XVM_RETURN_NONE);
     MR_TEST_ASSERT_EQ_INT(mr_xvm_reg_load(&xvm, 5, &value), 0);
     MR_TEST_EXPECT_EQ_UINT(value, REG_MCAUSE_MTI_INTR);
 
@@ -782,7 +831,8 @@ MR_TEST(xvm, riscv32_mmio_interrupt_registers) {
     test_xvm_image_word(image, 1, test_xvm_i(0x500, 1, 2, 2, 0x03));
     ret = test_xvm_prepare(&xvm, data, image, 8);
     MR_TEST_ASSERT_EQ_INT(ret, 0);
-    MR_TEST_ASSERT_EQ_INT(mr_xvm_execute(&xvm, &event, 2), MR_XVM_EXCEPT);
+    MR_TEST_ASSERT_EQ_INT(mr_xvm_execute(&xvm, &event, 2),
+                          MR_XVM_RETURN_EXCEPT);
     MR_TEST_ASSERT_EQ_INT(mr_xvm_del(&xvm), 0);
 
     /* An invalid MMIO store follows the same access-error path. */
@@ -791,7 +841,8 @@ MR_TEST(xvm, riscv32_mmio_interrupt_registers) {
     test_xvm_image_word(image, 2, test_xvm_s(0x500, 2, 1, 2));
     ret = test_xvm_prepare(&xvm, data, image, 12);
     MR_TEST_ASSERT_EQ_INT(ret, 0);
-    MR_TEST_ASSERT_EQ_INT(mr_xvm_execute(&xvm, &event, 3), MR_XVM_EXCEPT);
+    MR_TEST_ASSERT_EQ_INT(mr_xvm_execute(&xvm, &event, 3),
+                          MR_XVM_RETURN_EXCEPT);
     MR_TEST_ASSERT_EQ_INT(mr_xvm_del(&xvm), 0);
 }
 
@@ -844,7 +895,7 @@ MR_TEST(xvm, riscv32_alignment_init_guards_and_range) {
         mr_xvm_datamem_load(&xvm, TEST_XVM_ENTRY, out, sizeof(out)),
         (mr_ssize_t)sizeof(out));
     MR_TEST_ASSERT_EQ_INT(mr_memcmp(tmp, out, sizeof(tmp)), 0);
-    MR_TEST_ASSERT_EQ_INT(mr_xvm_execute(&xvm, &event, 2), MR_XVM_EXIT);
+    MR_TEST_ASSERT_EQ_INT(mr_xvm_execute(&xvm, &event, 2), MR_XVM_RETURN_EXIT);
     MR_TEST_ASSERT_EQ_INT(mr_xvm_reg_load(&xvm, 1, &value), 0);
     MR_TEST_ASSERT_EQ_UINT(value, 7U);
 
@@ -868,7 +919,8 @@ MR_TEST(xvm, riscv32_strict_decode_ro_csr_and_signed_ops) {
     test_xvm_image_word(image, 0, test_xvm_r(0x20, 2, 1, 1, 3));
     ret = test_xvm_prepare(&xvm, data, image, 4);
     MR_TEST_ASSERT_EQ_INT(ret, 0);
-    MR_TEST_ASSERT_EQ_INT(mr_xvm_execute(&xvm, &event, 1), MR_XVM_EXCEPT);
+    MR_TEST_ASSERT_EQ_INT(mr_xvm_execute(&xvm, &event, 1),
+                          MR_XVM_RETURN_EXCEPT);
     MR_TEST_ASSERT_EQ_UINT(event.except.nr, MR_XVM_EXCEPT_NR_ILLEGAL);
     MR_TEST_ASSERT_EQ_INT(mr_xvm_del(&xvm), 0);
 
@@ -876,7 +928,8 @@ MR_TEST(xvm, riscv32_strict_decode_ro_csr_and_signed_ops) {
     test_xvm_image_word(image, 0, test_xvm_i(0x000, 0, 0, 1, 0x73));
     ret = test_xvm_prepare(&xvm, data, image, 4);
     MR_TEST_ASSERT_EQ_INT(ret, 0);
-    MR_TEST_ASSERT_EQ_INT(mr_xvm_execute(&xvm, &event, 1), MR_XVM_EXCEPT);
+    MR_TEST_ASSERT_EQ_INT(mr_xvm_execute(&xvm, &event, 1),
+                          MR_XVM_RETURN_EXCEPT);
     MR_TEST_ASSERT_EQ_UINT(event.except.nr, MR_XVM_EXCEPT_NR_ILLEGAL);
     MR_TEST_ASSERT_EQ_INT(mr_xvm_del(&xvm), 0);
 
@@ -884,7 +937,8 @@ MR_TEST(xvm, riscv32_strict_decode_ro_csr_and_signed_ops) {
     test_xvm_image_word(image, 0, test_xvm_i(REG_CSR_CYCLE, 1, 1, 0, 0x73));
     ret = test_xvm_prepare(&xvm, data, image, 4);
     MR_TEST_ASSERT_EQ_INT(ret, 0);
-    MR_TEST_ASSERT_EQ_INT(mr_xvm_execute(&xvm, &event, 1), MR_XVM_EXCEPT);
+    MR_TEST_ASSERT_EQ_INT(mr_xvm_execute(&xvm, &event, 1),
+                          MR_XVM_RETURN_EXCEPT);
     MR_TEST_ASSERT_EQ_UINT(event.except.nr, MR_XVM_EXCEPT_NR_ILLEGAL);
     MR_TEST_ASSERT_EQ_INT(mr_xvm_del(&xvm), 0);
 
@@ -892,7 +946,8 @@ MR_TEST(xvm, riscv32_strict_decode_ro_csr_and_signed_ops) {
     test_xvm_image_word(image, 0, test_xvm_i(REG_CSR_MHARTID, 1, 1, 0, 0x73));
     ret = test_xvm_prepare(&xvm, data, image, 4);
     MR_TEST_ASSERT_EQ_INT(ret, 0);
-    MR_TEST_ASSERT_EQ_INT(mr_xvm_execute(&xvm, &event, 1), MR_XVM_EXCEPT);
+    MR_TEST_ASSERT_EQ_INT(mr_xvm_execute(&xvm, &event, 1),
+                          MR_XVM_RETURN_EXCEPT);
     MR_TEST_ASSERT_EQ_UINT(event.except.nr, MR_XVM_EXCEPT_NR_ILLEGAL);
     MR_TEST_ASSERT_EQ_INT(mr_xvm_del(&xvm), 0);
 
@@ -910,7 +965,7 @@ MR_TEST(xvm, riscv32_strict_decode_ro_csr_and_signed_ops) {
     test_xvm_image_word(image, 7, test_xvm_r(0x01, 2, 7, 2, 6));
     ret = test_xvm_prepare(&xvm, data, image, sizeof(image));
     MR_TEST_ASSERT_EQ_INT(ret, 0);
-    MR_TEST_ASSERT_EQ_INT(mr_xvm_execute(&xvm, &event, 8), MR_XVM_NONE);
+    MR_TEST_ASSERT_EQ_INT(mr_xvm_execute(&xvm, &event, 8), MR_XVM_RETURN_NONE);
     MR_TEST_ASSERT_EQ_INT(mr_xvm_reg_load(&xvm, 3, &value), 0);
     MR_TEST_ASSERT_EQ_UINT(value, 0xf8000000U);
     MR_TEST_ASSERT_EQ_INT(mr_xvm_reg_load(&xvm, 4, &value), 0);
@@ -1020,7 +1075,7 @@ MR_TEST(xvm, mmio_register_and_access) {
     MR_TEST_ASSERT_EQ_INT(mr_xvm_reg_store(&xvm, 4, 0xfeU), 0);
 
     /* Execute 8 valid MMIO operations (1/2/4-byte store and load). */
-    MR_TEST_ASSERT_EQ_INT(mr_xvm_execute(&xvm, &event, 8), MR_XVM_NONE);
+    MR_TEST_ASSERT_EQ_INT(mr_xvm_execute(&xvm, &event, 8), MR_XVM_RETURN_NONE);
     MR_TEST_ASSERT_EQ_UINT(dev.store_cnt, 3U);
     MR_TEST_ASSERT_EQ_UINT(dev.load_cnt, 5U);
     MR_TEST_ASSERT_EQ_UINT(dev.last_store_size, 1U);
@@ -1039,7 +1094,8 @@ MR_TEST(xvm, mmio_register_and_access) {
     MR_TEST_ASSERT_EQ_UINT(value, 0x000000feU);
 
     /* Accessing unmapped MMIO offset raises ACCESS exception. */
-    MR_TEST_ASSERT_EQ_INT(mr_xvm_execute(&xvm, &event, 1), MR_XVM_EXCEPT);
+    MR_TEST_ASSERT_EQ_INT(mr_xvm_execute(&xvm, &event, 1),
+                          MR_XVM_RETURN_EXCEPT);
     MR_TEST_ASSERT_EQ_UINT(event.except.nr, MR_XVM_EXCEPT_NR_ACCESS);
     MR_TEST_ASSERT_EQ_INT(mr_xvm_del(&xvm), 0);
 }
@@ -1062,28 +1118,317 @@ MR_TEST(xvm, riscv32_loop_cache_and_step_budget) {
         0);
     MR_TEST_ASSERT_EQ_INT(mr_xvm_reg_store(&xvm, 1, 10U), 0);
 
-    /* Build the cache with only one step left: a full iteration cannot fit. */
-    MR_TEST_ASSERT_EQ_INT(mr_xvm_execute(&xvm, &event, 3), MR_XVM_NONE);
+    /* One remaining step cannot fit a full iteration */
+    MR_TEST_ASSERT_EQ_INT(mr_xvm_execute(&xvm, &event, 3), MR_XVM_RETURN_NONE);
     MR_TEST_ASSERT_EQ_INT(mr_xvm_reg_load(&xvm, 1, &value), 0);
     MR_TEST_EXPECT_EQ_UINT(value, 8U);
     MR_TEST_ASSERT_EQ_INT(mr_xvm_reg_load(&xvm, 32, &value), 0);
     MR_TEST_EXPECT_EQ_UINT(value, 4U);
 
-    /* Hit the cache and retire exactly three iterations after the branch. */
-    MR_TEST_ASSERT_EQ_INT(mr_xvm_execute(&xvm, &event, 7), MR_XVM_NONE);
+    /* Retire three iterations after the branch */
+    MR_TEST_ASSERT_EQ_INT(mr_xvm_execute(&xvm, &event, 7), MR_XVM_RETURN_NONE);
     MR_TEST_ASSERT_EQ_INT(mr_xvm_reg_load(&xvm, 1, &value), 0);
     MR_TEST_EXPECT_EQ_UINT(value, 5U);
     MR_TEST_ASSERT_EQ_INT(mr_xvm_reg_load(&xvm, 32, &value), 0);
     MR_TEST_EXPECT_EQ_UINT(value, 0U);
 
     /* Execute XVM */
-    MR_TEST_ASSERT_EQ_INT(mr_xvm_execute(&xvm, &event, 10), MR_XVM_NONE);
+    MR_TEST_ASSERT_EQ_INT(mr_xvm_execute(&xvm, &event, 10), MR_XVM_RETURN_NONE);
     MR_TEST_ASSERT_EQ_INT(mr_xvm_reg_load(&xvm, 1, &value), 0);
     MR_TEST_EXPECT_EQ_UINT(value, 0U);
     MR_TEST_ASSERT_EQ_INT(mr_xvm_reg_load(&xvm, 32, &value), 0);
     MR_TEST_EXPECT_EQ_UINT(value, 8U);
-    MR_TEST_EXPECT_EQ_INT(mr_xvm_execute(&xvm, &event, 1), MR_XVM_EXIT);
+    MR_TEST_EXPECT_EQ_INT(mr_xvm_execute(&xvm, &event, 1), MR_XVM_RETURN_EXIT);
     MR_TEST_EXPECT_EQ_INT(mr_xvm_del(&xvm), 0);
+}
+
+MR_TEST(xvm, riscv32_loop_budget_boundary) {
+    MR_ALIGN(8) mr_uint8_t data[TEST_XVM_DATA_SIZE];
+    static const mr_uint32_t image[] = {
+        0x00118193U, /* ADDI x3, x3, 1 */
+        0xfff08093U, /* ADDI x1, x1, -1 */
+        0xfe009ce3U, /* BNE x1, x0, -8 */
+    };
+    const core_t *core = (const core_t *)data;
+#if defined(MR_USE_COMPONENT_XVM_RISCV32_LOOP_SHARED)
+    const loop_desc_t *desc = &core->loop_hot.desc;
+#else
+    const loop_desc_t *desc = &core->loop_slots[0].desc;
+#endif /* defined(MR_USE_COMPONENT_XVM_RISCV32_LOOP_SHARED) */
+    mr_xvm_event_t event = {0};
+    mr_xvm_t xvm;
+
+    MR_TEST_ASSERT_EQ_INT(
+        test_xvm_prepare(&xvm, data, (const mr_uint8_t *)image, sizeof(image)),
+        0);
+    MR_TEST_ASSERT_EQ_INT(mr_xvm_reg_store(&xvm, 1, 3U), 0);
+
+    /* Two steps after the branch cannot fit another iteration */
+    MR_TEST_ASSERT_EQ_INT(mr_xvm_execute(&xvm, &event, 5), MR_XVM_RETURN_NONE);
+    MR_TEST_EXPECT_EQ_UINT(core->regs.pc, 8U);
+    MR_TEST_EXPECT_EQ_UINT(core->regs.x[3], 2U);
+    MR_TEST_EXPECT_EQ_UINT(desc->branch_pc, MR_UINT32_MAX);
+
+    /* Exactly one iteration fits after the second branch */
+    MR_TEST_ASSERT_EQ_INT(mr_xvm_execute(&xvm, &event, 4), MR_XVM_RETURN_NONE);
+    MR_TEST_EXPECT_EQ_UINT(core->regs.pc, sizeof(image));
+    MR_TEST_EXPECT_EQ_UINT(core->regs.x[3], 3U);
+    MR_TEST_EXPECT_EQ_UINT(desc->branch_pc, 8U);
+    MR_TEST_ASSERT_EQ_INT(mr_xvm_del(&xvm), 0);
+}
+
+MR_TEST(xvm, riscv32_loop_alternating) {
+    mr_uint8_t data[TEST_XVM_DATA_SIZE];
+    static const mr_uint32_t image[] = {
+        0x00300093U, 0x00118193U, 0xfff08093U, 0xfe009ce3U, /* x3 += 3 */
+        0x00300093U, 0x00218193U, 0xfff08093U, 0xfe009ce3U, /* x3 += 6 */
+        0xfe1ff06fU,                                        /* JAL x0, -32 */
+    };
+    mr_xvm_event_t event = {0};
+    mr_uint64_t value;
+    mr_xvm_t xvm;
+
+    MR_TEST_ASSERT_EQ_INT(
+        test_xvm_prepare(&xvm, data, (const mr_uint8_t *)image, sizeof(image)),
+        0);
+    MR_TEST_ASSERT_EQ_INT(mr_xvm_execute(&xvm, &event, 21 * 64),
+                          MR_XVM_RETURN_NONE);
+    MR_TEST_ASSERT_EQ_INT(mr_xvm_reg_load(&xvm, 3, &value), 0);
+    MR_TEST_EXPECT_EQ_UINT(value, 9U * 64U);
+    MR_TEST_ASSERT_EQ_INT(mr_xvm_reg_load(&xvm, 32, &value), 0);
+    MR_TEST_EXPECT_EQ_UINT(value, 0U);
+    MR_TEST_ASSERT_EQ_INT(mr_xvm_del(&xvm), 0);
+}
+
+MR_TEST(xvm, riscv32_loop_mmio_fallback) {
+    MR_ALIGN(8) mr_uint8_t data[TEST_XVM_DATA_SIZE];
+    static const mr_uint32_t image[] = {
+        0x00012183U, /* LW x3, 0(x2) */
+        0xfff08093U, /* ADDI x1, x1, -1 */
+        0xfe009ce3U, /* BNE x1, x0, -8 */
+    };
+    const core_t *core = (const core_t *)data;
+    mr_xvm_event_t event = {0};
+    mr_xvm_t xvm;
+
+    /* Each iteration starts with a timer read in the interpreter */
+    MR_TEST_ASSERT_EQ_INT(
+        test_xvm_prepare(&xvm, data, (const mr_uint8_t *)image, sizeof(image)),
+        0);
+    MR_TEST_ASSERT_EQ_INT(mr_xvm_reg_store(&xvm, 1, 64U), 0);
+    MR_TEST_ASSERT_EQ_INT(mr_xvm_reg_store(&xvm, 2, CORE_MMIO_CLINT_MTIME_LO),
+                          0);
+    MR_TEST_ASSERT_EQ_INT(mr_xvm_execute(&xvm, &event, 30), MR_XVM_RETURN_NONE);
+    MR_TEST_EXPECT_EQ_UINT(core->regs.x[3], 27U);
+    MR_TEST_EXPECT_EQ_UINT(core->regs.pc, 0U);
+#if defined(MR_USE_COMPONENT_XVM_RISCV32_LOOP_SHARED)
+    MR_TEST_EXPECT_EQ_UINT(core->low_yield_pc, 8U);
+    MR_TEST_EXPECT_EQ_UINT(core->low_yield_skip > 0U, 1U);
+#endif /* defined(MR_USE_COMPONENT_XVM_RISCV32_LOOP_SHARED) */
+
+    /* Switch to RAM and allow the cooldown to expire */
+    MR_TEST_ASSERT_EQ_INT(mr_xvm_reg_store(&xvm, 2, TEST_XVM_ENTRY), 0);
+    MR_TEST_ASSERT_EQ_INT(mr_xvm_execute(&xvm, &event, 54 * 3),
+                          MR_XVM_RETURN_NONE);
+    MR_TEST_EXPECT_EQ_UINT(core->regs.x[3], 0U);
+    MR_TEST_EXPECT_EQ_UINT(core->regs.pc, sizeof(image));
+    MR_TEST_EXPECT_EQ_UINT(core->regs.minstret, 64U * 3U);
+#if defined(MR_USE_COMPONENT_XVM_RISCV32_LOOP_SHARED)
+    MR_TEST_EXPECT_EQ_UINT(core->low_yield_skip, 0U);
+#endif /* defined(MR_USE_COMPONENT_XVM_RISCV32_LOOP_SHARED) */
+    MR_TEST_ASSERT_EQ_INT(mr_xvm_del(&xvm), 0);
+}
+
+#if defined(MR_USE_COMPONENT_XVM_RISCV32_C)
+MR_TEST(xvm, riscv32_loop_compressed_branch) {
+    mr_uint8_t data[TEST_XVM_DATA_SIZE];
+    /* C.ADDI x8, -1; C.BNEZ x8, -2 */
+    static const mr_uint16_t image[] = {0x147dU, 0xfc7dU};
+    mr_xvm_event_t event = {0};
+    mr_uint64_t value;
+    mr_xvm_t xvm;
+
+    MR_TEST_ASSERT_EQ_INT(
+        test_xvm_prepare(&xvm, data, (const mr_uint8_t *)image, sizeof(image)),
+        0);
+    MR_TEST_ASSERT_EQ_INT(mr_xvm_reg_store(&xvm, 8, 8U), 0);
+    MR_TEST_ASSERT_EQ_INT(mr_xvm_execute(&xvm, &event, 16), MR_XVM_RETURN_NONE);
+    MR_TEST_ASSERT_EQ_INT(mr_xvm_reg_load(&xvm, 32, &value), 0);
+    MR_TEST_EXPECT_EQ_UINT(value, sizeof(image));
+    MR_TEST_ASSERT_EQ_INT(mr_xvm_del(&xvm), 0);
+}
+#endif /* defined(MR_USE_COMPONENT_XVM_RISCV32_C) */
+
+MR_TEST(xvm, riscv32_loop_indirect_target) {
+    mr_uint8_t data[TEST_XVM_DATA_SIZE];
+    static const mr_uint32_t image[] = {
+        0x00000463U,              /* BEQ x0, x0, +8 */
+        0x000002b7U,              /* LUI x5, 0 */
+        0x018280e7U,              /* JALR x1, 24(x5) */
+        0xfff10113U,              /* ADDI x2, x2, -1 */
+        0xfe0118e3U,              /* BNE x2, x0, -16 */
+        0x00000013U,              /* NOP */
+        0x00118193U, 0x00008067U, /* x3 += 1; RET */
+        0x00218193U, 0x00008067U, /* x3 += 2; RET */
+    };
+    mr_xvm_event_t event = {0};
+    mr_uint64_t value;
+    mr_xvm_t xvm;
+
+    /* Both calls skip LUI and use the original x5 */
+    MR_TEST_ASSERT_EQ_INT(
+        test_xvm_prepare(&xvm, data, (const mr_uint8_t *)image, sizeof(image)),
+        0);
+    MR_TEST_ASSERT_EQ_INT(mr_xvm_reg_store(&xvm, 5, 8U), 0);
+    MR_TEST_ASSERT_EQ_INT(mr_xvm_reg_store(&xvm, 2, 2U), 0);
+    MR_TEST_ASSERT_EQ_INT(mr_xvm_execute(&xvm, &event, 13), MR_XVM_RETURN_NONE);
+    MR_TEST_ASSERT_EQ_INT(mr_xvm_reg_load(&xvm, 3, &value), 0);
+    MR_TEST_EXPECT_EQ_UINT(value, 4U);
+    MR_TEST_ASSERT_EQ_INT(mr_xvm_del(&xvm), 0);
+}
+
+MR_TEST(xvm, riscv32_loop_pointer_wrap) {
+    mr_uint8_t data[TEST_XVM_DATA_SIZE];
+    static const mr_uint32_t image[] = {
+        0x1000a823U, /* SW x0, 272(x1) */
+        0x00408093U, /* ADDI x1, x1, 4 */
+        0xfe20ece3U, /* BLTU x1, x2, -8 */
+    };
+    mr_xvm_event_t event = {0};
+    mr_uint64_t value;
+    mr_xvm_t xvm;
+
+    /* Effective addresses stay in RAM as x1 wraps */
+    MR_TEST_ASSERT_EQ_INT(
+        test_xvm_prepare(&xvm, data, (const mr_uint8_t *)image, sizeof(image)),
+        0);
+    MR_TEST_ASSERT_EQ_INT(mr_xvm_reg_store(&xvm, 1, 0xfffffff0U), 0);
+    MR_TEST_ASSERT_EQ_INT(mr_xvm_reg_store(&xvm, 2, 0xffffffffU), 0);
+    MR_TEST_ASSERT_EQ_INT(mr_xvm_execute(&xvm, &event, 12), MR_XVM_RETURN_NONE);
+    MR_TEST_ASSERT_EQ_INT(mr_xvm_reg_load(&xvm, 1, &value), 0);
+    MR_TEST_EXPECT_EQ_UINT(value, 0U);
+    MR_TEST_ASSERT_EQ_INT(mr_xvm_reg_load(&xvm, 32, &value), 0);
+    MR_TEST_EXPECT_EQ_UINT(value, 0U);
+    MR_TEST_ASSERT_EQ_INT(mr_xvm_del(&xvm), 0);
+}
+
+MR_TEST(xvm, riscv32_loop_memory) {
+    mr_uint8_t data[TEST_XVM_DATA_SIZE];
+    static const mr_uint32_t image[] = {
+        /* Fill 32 bytes with x3 */
+        0x00308023U,
+        0x00108093U,
+        0xfe111ce3U,
+        /* Rewind x1 and copy to x4 using LB */
+        0xfe008093U,
+        0x00008183U,
+        0x00320023U,
+        0x00120213U,
+        0x00108093U,
+        0xfe2098e3U,
+        /* Sum the copied bytes using LBU */
+        0x02010113U,
+        0x0000c183U,
+        0x003282b3U,
+        0x00108093U,
+        0xfe20eae3U,
+    };
+    mr_xvm_event_t event = {0};
+    mr_uint64_t value;
+    mr_xvm_t xvm;
+
+    MR_TEST_ASSERT_EQ_INT(
+        test_xvm_prepare(&xvm, data, (const mr_uint8_t *)image, sizeof(image)),
+        0);
+    MR_TEST_ASSERT_EQ_INT(mr_xvm_reg_store(&xvm, 1, TEST_XVM_ENTRY), 0);
+    MR_TEST_ASSERT_EQ_INT(mr_xvm_reg_store(&xvm, 2, TEST_XVM_ENTRY + 32U), 0);
+    MR_TEST_ASSERT_EQ_INT(mr_xvm_reg_store(&xvm, 3, 0x85U), 0);
+    MR_TEST_ASSERT_EQ_INT(mr_xvm_reg_store(&xvm, 4, TEST_XVM_ENTRY + 32U), 0);
+
+    /* Check the last signed load and destination */
+    MR_TEST_ASSERT_EQ_INT(mr_xvm_execute(&xvm, &event, 257),
+                          MR_XVM_RETURN_NONE);
+    MR_TEST_ASSERT_EQ_INT(mr_xvm_reg_load(&xvm, 3, &value), 0);
+    MR_TEST_EXPECT_EQ_UINT(value, 0xffffff85U);
+    MR_TEST_ASSERT_EQ_INT(mr_xvm_reg_load(&xvm, 4, &value), 0);
+    MR_TEST_EXPECT_EQ_UINT(value, TEST_XVM_ENTRY + 64U);
+
+    /* Check the unsigned sum */
+    MR_TEST_ASSERT_EQ_INT(mr_xvm_execute(&xvm, &event, 129),
+                          MR_XVM_RETURN_NONE);
+    MR_TEST_ASSERT_EQ_INT(mr_xvm_reg_load(&xvm, 5, &value), 0);
+    MR_TEST_EXPECT_EQ_UINT(value, 32U * 0x85U);
+    MR_TEST_ASSERT_EQ_INT(mr_xvm_reg_load(&xvm, 32, &value), 0);
+    MR_TEST_EXPECT_EQ_UINT(value, sizeof(image));
+    MR_TEST_ASSERT_EQ_INT(mr_xvm_del(&xvm), 0);
+}
+
+MR_TEST(xvm, riscv32_loop_jump_and_exit) {
+    mr_uint8_t data[TEST_XVM_DATA_SIZE];
+    static const mr_uint32_t image[] = {
+        0x00118193U, /* ADDI x3, x3, 1 */
+        0x0080006fU, /* JAL x0, +8 */
+        0x01018193U, /* ADDI x3, x3, 16 */
+        0x00310113U, /* ADDI x2, x2, 3 */
+        0xfff08093U, /* ADDI x1, x1, -1 */
+        0x00008463U, /* BEQ x1, x0, +8 */
+        0xfe9ff06fU, /* JAL x0, -24 */
+        0x00000013U, /* NOP */
+        0x00000013U, /* NOP */
+    };
+    mr_xvm_event_t event = {0};
+    mr_uint64_t value;
+    mr_xvm_t xvm;
+
+    /* Stop after the forward jump in the third iteration */
+    MR_TEST_ASSERT_EQ_INT(
+        test_xvm_prepare(&xvm, data, (const mr_uint8_t *)image, sizeof(image)),
+        0);
+    MR_TEST_ASSERT_EQ_INT(mr_xvm_reg_store(&xvm, 1, 5U), 0);
+    MR_TEST_ASSERT_EQ_INT(mr_xvm_execute(&xvm, &event, 14), MR_XVM_RETURN_NONE);
+    MR_TEST_ASSERT_EQ_INT(mr_xvm_reg_load(&xvm, 32, &value), 0);
+    MR_TEST_EXPECT_EQ_UINT(value, 12U);
+
+    /* Exit before the final backward jump */
+    MR_TEST_ASSERT_EQ_INT(mr_xvm_execute(&xvm, &event, 17), MR_XVM_RETURN_NONE);
+    MR_TEST_ASSERT_EQ_INT(mr_xvm_reg_load(&xvm, 2, &value), 0);
+    MR_TEST_EXPECT_EQ_UINT(value, 15U);
+    MR_TEST_ASSERT_EQ_INT(mr_xvm_reg_load(&xvm, 3, &value), 0);
+    MR_TEST_EXPECT_EQ_UINT(value, 5U);
+    MR_TEST_ASSERT_EQ_INT(mr_xvm_reg_load(&xvm, 32, &value), 0);
+    MR_TEST_EXPECT_EQ_UINT(value, sizeof(image));
+    MR_TEST_ASSERT_EQ_INT(mr_xvm_del(&xvm), 0);
+}
+
+MR_TEST(xvm, riscv32_loop_image_reload) {
+    mr_uint8_t data[TEST_XVM_DATA_SIZE];
+    mr_uint32_t image[] = {
+        /* ADDI x3, x3, n; ADDI x1, x1, -1; BNE x1, x0, -8 */
+        0x00018193U,
+        0xfff08093U,
+        0xfe009ce3U,
+    };
+    mr_xvm_event_t event = {0};
+    mr_uint64_t value;
+    mr_uint32_t i;
+    mr_xvm_t xvm;
+
+    /* Reuse the image address across cache replacements */
+    MR_TEST_ASSERT_EQ_INT(mr_xvm_init(&xvm, "riscv32", data, sizeof(data)), 0);
+    for (i = 1U; i <= 160U; i++) {
+        image[0] = 0x00018193U | (i << 20);
+        MR_TEST_ASSERT_EQ_INT(
+            mr_xvm_load(&xvm, image, sizeof(image), TEST_XVM_ENTRY), 0);
+        MR_TEST_ASSERT_EQ_INT(mr_xvm_reg_store(&xvm, 32, 0U), 0);
+        MR_TEST_ASSERT_EQ_INT(mr_xvm_reg_store(&xvm, 1, 4U), 0);
+        MR_TEST_ASSERT_EQ_INT(mr_xvm_execute(&xvm, &event, 6),
+                              MR_XVM_RETURN_NONE);
+        MR_TEST_ASSERT_EQ_INT(mr_xvm_execute(&xvm, &event, 6),
+                              MR_XVM_RETURN_NONE);
+        MR_TEST_ASSERT_EQ_INT(mr_xvm_reg_load(&xvm, 3, &value), 0);
+        MR_TEST_EXPECT_EQ_UINT(value, 4U * i);
+    }
+    MR_TEST_ASSERT_EQ_INT(mr_xvm_del(&xvm), 0);
 }
 
 MR_TEST(xvm, riscv32_loop_fallback_for_csr_instruction) {
@@ -1107,14 +1452,14 @@ MR_TEST(xvm, riscv32_loop_fallback_for_csr_instruction) {
         test_xvm_prepare(&xvm, data, (const mr_uint8_t *)image, sizeof(image)),
         0);
     MR_TEST_ASSERT_EQ_INT(mr_xvm_reg_store(&xvm, 1, 4U), 0);
-    MR_TEST_ASSERT_EQ_INT(mr_xvm_execute(&xvm, &event, 12), MR_XVM_NONE);
+    MR_TEST_ASSERT_EQ_INT(mr_xvm_execute(&xvm, &event, 12), MR_XVM_RETURN_NONE);
     MR_TEST_ASSERT_EQ_INT(mr_xvm_reg_load(&xvm, 1, &value), 0);
     MR_TEST_EXPECT_EQ_UINT(value, 0U);
     MR_TEST_ASSERT_EQ_INT(mr_xvm_reg_load(&xvm, 2, &value), 0);
     MR_TEST_EXPECT_EQ_UINT(value, CORE_MISA_DEFAULT);
     MR_TEST_ASSERT_EQ_INT(mr_xvm_reg_load(&xvm, 32, &value), 0);
     MR_TEST_EXPECT_EQ_UINT(value, 12U);
-    MR_TEST_EXPECT_EQ_INT(mr_xvm_execute(&xvm, &event, 1), MR_XVM_EXIT);
+    MR_TEST_EXPECT_EQ_INT(mr_xvm_execute(&xvm, &event, 1), MR_XVM_RETURN_EXIT);
 
     /* Delete XVM instance */
     MR_TEST_EXPECT_EQ_INT(mr_xvm_del(&xvm), 0);
@@ -1209,12 +1554,13 @@ MR_TEST(xvm, riscv32_c_extension_and_illegal) {
     MR_TEST_ASSERT_EQ_INT(mr_xvm_reg_store(&xvm, 2, TEST_XVM_ENTRY + 0x40U), 0);
 
     /* First 2 instructions: check MISA reports C extension bit. */
-    MR_TEST_ASSERT_EQ_INT(mr_xvm_execute(&xvm, &event, 2), MR_XVM_NONE);
+    MR_TEST_ASSERT_EQ_INT(mr_xvm_execute(&xvm, &event, 2), MR_XVM_RETURN_NONE);
     MR_TEST_ASSERT_EQ_INT(mr_xvm_reg_load(&xvm, 9, &value), 0);
     MR_TEST_ASSERT_EQ_UINT(value, CORE_MISA_DEFAULT);
 
     /* Run until C.EBREAK. */
-    MR_TEST_ASSERT_EQ_INT(mr_xvm_execute(&xvm, &event, 32), MR_XVM_EXCEPT);
+    MR_TEST_ASSERT_EQ_INT(mr_xvm_execute(&xvm, &event, 32),
+                          MR_XVM_RETURN_EXCEPT);
     MR_TEST_ASSERT_EQ_UINT(event.except.nr, MR_XVM_EXCEPT_NR_BREAK);
     MR_TEST_ASSERT_EQ_INT(mr_xvm_reg_load(&xvm, 1, &value), 0);
     MR_TEST_ASSERT_EQ_UINT(value, 0x22U);
@@ -1242,7 +1588,7 @@ MR_TEST(xvm, riscv32_c_extension_and_illegal) {
             ret = test_xvm_prepare(&xvm, data, image, 2U);
             MR_TEST_ASSERT_EQ_INT(ret, 0);
             MR_TEST_ASSERT_EQ_INT(mr_xvm_execute(&xvm, &event, 1),
-                                  MR_XVM_EXCEPT);
+                                  MR_XVM_RETURN_EXCEPT);
             MR_TEST_ASSERT_EQ_UINT(event.except.nr, MR_XVM_EXCEPT_NR_ILLEGAL);
             MR_TEST_ASSERT_EQ_INT(mr_xvm_del(&xvm), 0);
         }
@@ -1702,7 +2048,7 @@ MR_TEST(xvm, gdb_breakpoint_continue) {
     MR_TEST_ASSERT_EQ_INT(ret, 0);
 
     /* Execute XVM */
-    MR_TEST_ASSERT_EQ_INT(mr_xvm_execute(&xvm, &event, 4), MR_XVM_NONE);
+    MR_TEST_ASSERT_EQ_INT(mr_xvm_execute(&xvm, &event, 4), MR_XVM_RETURN_NONE);
     MR_TEST_ASSERT_EQ_UINT(event.none.step, 0);
 
     /* Check breakpoint continue */
@@ -1714,7 +2060,7 @@ MR_TEST(xvm, gdb_breakpoint_continue) {
     MR_TEST_ASSERT_EQ_INT(io.buf[0], '+');
 
     /* Execute XVM */
-    MR_TEST_ASSERT_EQ_INT(mr_xvm_execute(&xvm, &event, 8), MR_XVM_NONE);
+    MR_TEST_ASSERT_EQ_INT(mr_xvm_execute(&xvm, &event, 8), MR_XVM_RETURN_NONE);
     MR_TEST_ASSERT_EQ_INT(mr_xvm_gdb_state(&gdb), MR_XVM_GDB_ATTACHED);
     MR_TEST_ASSERT_EQ_INT(test_gdb_has_packet(&io, "S05"), MR_TRUE);
     MR_TEST_ASSERT_EQ_INT(mr_xvm_reg_load(&xvm, 1, &value), 0);
@@ -1751,7 +2097,7 @@ MR_TEST(xvm, gdb_step_and_interrupt) {
 
     MR_TEST_ASSERT_GT_INT(test_gdb_xfer(&gdb, &io, "vCont;s"), 0);
     MR_TEST_ASSERT_EQ_INT(mr_xvm_gdb_state(&gdb), MR_XVM_GDB_RUNNING);
-    MR_TEST_ASSERT_EQ_INT(mr_xvm_execute(&xvm, &event, 8), MR_XVM_NONE);
+    MR_TEST_ASSERT_EQ_INT(mr_xvm_execute(&xvm, &event, 8), MR_XVM_RETURN_NONE);
     MR_TEST_ASSERT_EQ_INT(mr_xvm_gdb_state(&gdb), MR_XVM_GDB_ATTACHED);
     MR_TEST_ASSERT_EQ_INT(test_gdb_has_packet(&io, "S05"), MR_TRUE);
     MR_TEST_ASSERT_EQ_INT(mr_xvm_reg_load(&xvm, 1, &value), 0);
@@ -1765,7 +2111,7 @@ MR_TEST(xvm, gdb_step_and_interrupt) {
     MR_TEST_ASSERT_EQ_INT(mr_xvm_gdb_recv(&gdb, &brk, 1), 1);
     MR_TEST_ASSERT_EQ_INT(mr_xvm_gdb_state(&gdb), MR_XVM_GDB_ATTACHED);
     MR_TEST_ASSERT_EQ_INT(test_gdb_has_packet(&io, "S02"), MR_TRUE);
-    MR_TEST_ASSERT_EQ_INT(mr_xvm_execute(&xvm, &event, 4), MR_XVM_NONE);
+    MR_TEST_ASSERT_EQ_INT(mr_xvm_execute(&xvm, &event, 4), MR_XVM_RETURN_NONE);
     MR_TEST_ASSERT_EQ_INT(mr_xvm_reg_load(&xvm, 1, &value), 0);
     MR_TEST_ASSERT_EQ_UINT(value, 1);
     test_gdb_close(&gdb, &xvm);
@@ -1894,7 +2240,7 @@ MR_TEST(xvm, gdb_remaining_commands) {
     /* Legacy step and addressed continue/step */
     MR_TEST_ASSERT_GT_INT(test_gdb_xfer(&gdb, &io, "s"), 0);
     MR_TEST_ASSERT_EQ_INT(mr_xvm_gdb_state(&gdb), MR_XVM_GDB_RUNNING);
-    MR_TEST_ASSERT_EQ_INT(mr_xvm_execute(&xvm, &event, 8), MR_XVM_NONE);
+    MR_TEST_ASSERT_EQ_INT(mr_xvm_execute(&xvm, &event, 8), MR_XVM_RETURN_NONE);
     MR_TEST_ASSERT_EQ_INT(mr_xvm_gdb_state(&gdb), MR_XVM_GDB_ATTACHED);
     MR_TEST_ASSERT_EQ_INT(test_gdb_has_packet(&io, "S05"), MR_TRUE);
     MR_TEST_ASSERT_EQ_INT(mr_xvm_reg_load(&xvm, 1, &value), 0);
@@ -1902,7 +2248,7 @@ MR_TEST(xvm, gdb_remaining_commands) {
 
     /* Check remaining commands */
     MR_TEST_ASSERT_GT_INT(test_gdb_xfer(&gdb, &io, "s4"), 0);
-    MR_TEST_ASSERT_EQ_INT(mr_xvm_execute(&xvm, &event, 8), MR_XVM_NONE);
+    MR_TEST_ASSERT_EQ_INT(mr_xvm_execute(&xvm, &event, 8), MR_XVM_RETURN_NONE);
     MR_TEST_ASSERT_EQ_INT(test_gdb_has_packet(&io, "S05"), MR_TRUE);
     MR_TEST_ASSERT_EQ_INT(mr_xvm_reg_load(&xvm, 1, &value), 0);
     MR_TEST_ASSERT_EQ_UINT(value, 2);
@@ -1914,7 +2260,7 @@ MR_TEST(xvm, gdb_remaining_commands) {
     MR_TEST_ASSERT_EQ_INT(test_gdb_has_packet(&io, "E01"), MR_TRUE);
     MR_TEST_ASSERT_GT_INT(test_gdb_xfer(&gdb, &io, "c0"), 0);
     MR_TEST_ASSERT_EQ_INT(mr_xvm_gdb_state(&gdb), MR_XVM_GDB_RUNNING);
-    MR_TEST_ASSERT_EQ_INT(mr_xvm_execute(&xvm, &event, 8), MR_XVM_EXIT);
+    MR_TEST_ASSERT_EQ_INT(mr_xvm_execute(&xvm, &event, 8), MR_XVM_RETURN_EXIT);
     MR_TEST_ASSERT_EQ_INT(mr_xvm_status(&xvm), MR_XVM_STATUS_ENDED);
     MR_TEST_ASSERT_GT_INT(test_gdb_xfer(&gdb, &io, "?"), 0);
     MR_TEST_ASSERT_EQ_INT(test_gdb_has_packet(&io, "W00"), MR_TRUE);
@@ -2009,7 +2355,8 @@ MR_TEST(xvm, gdb_reply_compaction_on_partial_send) {
     MR_TEST_ASSERT_EQ_INT(
         test_gdb_open(&gdb, &io, &xvm, data, image, sizeof(image)), 0);
 
-    /* Partial send stalls mid-reply; remaining bytes must compact to offset 0 */
+    /* Partial send stalls mid-reply; remaining bytes must compact to offset 0
+     */
     io.len = 0;
     io.limit = 3;
     MR_TEST_ASSERT_GT_INT(test_gdb_xfer(&gdb, &io, "qC"), 0);

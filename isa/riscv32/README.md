@@ -1,11 +1,8 @@
 # xvm-isa-riscv32
 
-面向 **mrX XVM RISC-V32** 虚拟机的固件开发工程模板与配套工具链，同时作为
-`component-xvm` 中的独立 ISA 组件包（`xvm-isa-riscv32`，仓库路径 `isa/riscv32`）。
+面向 **mrX XVM RISC-V32** 虚拟机的固件开发工程模板与配套工具链，同时作为 `component-xvm` 中的独立 ISA 组件包（`xvm-isa-riscv32`，仓库路径 `isa/riscv32`）。
 
-`package.toml` 只映射 `include/`、`src/`、`README.md` 与 `LICENSE`，因此安装 ISA 包时不会把
-`Compiler/` 工具链和 `Project/` 固件模板复制进 mrX；它们直接保存在组件仓库中，供开发客户机
-固件时使用。安装前需先安装核心包 `xvm`。
+`package.toml` 只映射 `include/`、`src/`、`README.md` 与 `LICENSE`，因此安装 ISA 包时不会把 `Compiler/` 工具链和 `Project/` 固件模板复制进 mrX；它们直接保存在组件仓库中，供开发客户机固件时使用。安装前需先安装核心包 `xvm`。
 
 ## 目录结构
 
@@ -40,12 +37,12 @@ xvm-isa-riscv32/                  # component-xvm/isa/riscv32/
 
 ## 内存与外设映射
 
-| 区域 | 起始地址 | 大小 / 说明 |
-| --- | --- | --- |
-| FLASH | `0x00000000` | 4 KB（`.init`、`.vector`、`.text`、`.rodata`） |
-| RAM | `0x20000000` | 1 KB（`.data`、`.bss`、`_heap_size = 256`、`_stack_min_size = 256`） |
-| PLIC | `0x40000000` | 平台级中断控制器（IRQ 1..31，优先级 0..7） |
-| CLINT | `0x41000000` | 核内局部中断器（`MSIP`、`MTIME`、`MTIMECMP`） |
+| 区域  | 起始地址     | 大小 / 说明                                                          |
+|-------|--------------|----------------------------------------------------------------------|
+| FLASH | `0x00000000` | 4 KB（`.init`、`.vector`、`.text`、`.rodata`）                       |
+| RAM   | `0x20000000` | 1 KB（`.data`、`.bss`、`_heap_size = 256`、`_stack_min_size = 256`） |
+| PLIC  | `0x40000000` | 平台级中断控制器（IRQ 1..31，优先级 0..7）                           |
+| CLINT | `0x41000000` | 核内局部中断器（`MSIP`、`MTIME`、`MTIMECMP`）                        |
 
 ## 快速构建
 
@@ -94,8 +91,7 @@ cd Project
 python Tools\bin2c.py Firmware\Project.bin guest_image.h
 ```
 
-生成的 `guest_image.h` 提供 `guest_image[]` 与 `GUEST_IMAGE_SIZE`，宿主加载示例见
-[组件快速上手](../../README.md#快速上手)。
+生成的 `guest_image.h` 提供 `guest_image[]` 与 `GUEST_IMAGE_SIZE`，宿主加载示例见 [组件快速上手](https://github.com/mrXena/component-xvm/blob/main/README.md#快速上手)。安装核心包后也可查看 `components/xvm/README.md`。
 
 ## 中断与系统调用
 

@@ -1,0 +1,16 @@
+# XVM ECALL: A0 action ID, A1 param address, A2 result address,
+# A7 marshal syscall number.
+name = "riscv32"
+endian = "little"
+word_bytes = 4
+param_slots = 7
+return_slots = 1
+reserved_ids = [0]
+
+[alignment]
+u8 = 1
+u16 = 2
+u32 = 4
+u64 = 8
+f32 = 4
+f64 = 8

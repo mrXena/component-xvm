@@ -18,6 +18,9 @@
 #if defined(MR_USE_COMPONENT_XVM_DEBUG)
 #include <mrX/components/xvm/mr_xvm_debug.h>
 #endif /* defined(MR_USE_COMPONENT_XVM_DEBUG) */
+#if defined(MR_USE_COMPONENT_XVM_MARSHAL)
+#include <mrX/xvmgen/mr_xvmgen.h>
+#endif /* defined(MR_USE_COMPONENT_XVM_MARSHAL) */
 #endif /* defined(MR_USE_COMPONENT_XVM) */
 
 #ifdef __cplusplus
@@ -45,10 +48,10 @@ typedef enum mr_xvm_status {
 
 /* XVM return type */
 typedef enum mr_xvm_return {
-    MR_XVM_NONE,
-    MR_XVM_SYSCALL,
-    MR_XVM_EXCEPT,
-    MR_XVM_EXIT,
+    MR_XVM_RETURN_NONE,
+    MR_XVM_RETURN_SYSCALL,
+    MR_XVM_RETURN_EXCEPT,
+    MR_XVM_RETURN_EXIT,
 } mr_xvm_return_t;
 
 /* XVM none type */
@@ -167,11 +170,37 @@ mr_err_t mr_xvm_load(mr_xvm_t *xvm, const void *image, mr_size_t image_size,
  * @param event The XVM event, filled in on return to describe why execution
  * stopped(none, syscall, or exception).
  * @param step The maximum number of instructions to execute in this call.
- * @return The XVM return type that stopped execution(MR_XVM_NONE,
- * MR_XVM_SYSCALL, MR_XVM_EXCEPT, or MR_XVM_EXIT).
+ * @return The XVM return type that stopped execution(MR_XVM_RETURN_NONE,
+ * MR_XVM_RETURN_SYSCALL, MR_XVM_RETURN_EXCEPT, or MR_XVM_RETURN_EXIT).
  */
 mr_xvm_return_t mr_xvm_execute(mr_xvm_t *xvm, mr_xvm_event_t *event,
                                mr_uint32_t step);
+
+#if defined(MR_USE_COMPONENT_XVM_MARSHAL)
+/**
+ * @brief This function handles a syscall of an XVM.
+ *
+ * @param xvm The XVM.
+ * @param syscall The syscall event filled in by mr_xvm_execute().
+ * @return 0 on success, a negative error code on failure.
+ *
+ * @note The guest return value is written to *syscall->ret.
+ */
+MR_INLINE mr_err_t mr_xvm_syscall(mr_xvm_t *xvm, mr_xvm_syscall_t *syscall) {
+    /* Check parameter */
+    MR_ASSERT((xvm != MR_NULL) && MR_OBJECT_IS_INITED(xvm));
+    MR_ASSERT(MR_OBJECT_IS_CLAZZES(xvm, xvm));
+    MR_ASSERT(syscall != MR_NULL);
+
+    /* Check whether syscall marshalling is supported */
+    if (!xvm->isa->marshal) {
+        return -MR_ENOSYS;
+    }
+
+    /* Handle syscall */
+    return xvm->isa->marshal(xvm, syscall);
+}
+#endif /* defined(MR_USE_COMPONENT_XVM_MARSHAL) */
 
 /**
  * @brief This function pauses a XVM.
@@ -371,6 +400,16 @@ MR_INLINE mr_err_t mr_xvm_interrupt(mr_xvm_t *xvm, mr_uint32_t irq,
  * @return The XVM binary image.
  */
 #define MR_XVM_BIN(_xvm)                (&((mr_xvm_t *)(_xvm))->bin)
+
+#if defined(MR_USE_COMPONENT_XVM_MARSHAL)
+/**
+ * @brief This macro function defines an XVM syscall.
+ *
+ * @param _group The syscall group name.
+ * @param _action The syscall action name.
+ */
+#define MR_XVM_SYSCALL(_group, _action) MR_XVM_SYSCALL_##_group##_##_action()
+#endif /* defined(MR_USE_COMPONENT_XVM_MARSHAL) */
 
 /**
  * @brief This function gets an XVM object.

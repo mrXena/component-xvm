@@ -25,6 +25,9 @@ extern "C" {
  */
 
 #if defined(MR_USE_COMPONENT_XVM)
+#if defined(MR_USE_COMPONENT_XVM_MARSHAL)
+struct mr_xvm_syscall;
+#endif /* defined(MR_USE_COMPONENT_XVM_MARSHAL) */
 union mr_xvm_event;
 enum mr_xvm_return;
 struct mr_xvm;
@@ -51,6 +54,12 @@ typedef struct mr_xvm_isa_target {
     mr_uint32_t regs_num;
 } mr_xvm_isa_target_t;
 
+#if defined(MR_USE_COMPONENT_XVM_MARSHAL)
+/* XVM marshal type */
+typedef mr_err_t(mr_xvm_isa_marshal_t)(struct mr_xvm *xvm,
+                                       struct mr_xvm_syscall *syscall);
+#endif /* defined(MR_USE_COMPONENT_XVM_MARSHAL) */
+
 /* XVM operations type */
 typedef struct mr_xvm_isa_ops {
     mr_err_t (*load)(struct mr_xvm *xvm);
@@ -72,6 +81,9 @@ typedef struct mr_xvm_isa {
     struct mr_xvm_isa *next;
     const mr_xvm_isa_ops_t *ops;
     mr_xvm_isa_target_t *target;
+#if defined(MR_USE_COMPONENT_XVM_MARSHAL)
+    mr_xvm_isa_marshal_t *marshal;
+#endif /* defined(MR_USE_COMPONENT_XVM_MARSHAL) */
 } mr_xvm_isa_t;
 
 /**
@@ -110,6 +122,24 @@ mr_err_t mr_xvm_isa_init(mr_xvm_isa_t *isa, const char *name,
  * @return 0 on success, a negative error code on failure.
  */
 mr_err_t mr_xvm_isa_del(mr_xvm_isa_t *isa);
+
+#if defined(MR_USE_COMPONENT_XVM_MARSHAL)
+/**
+ * @brief This function sets the syscall marshal entry of an XVM ISA.
+ *
+ * @param isa The XVM ISA.
+ * @param marshal The marshal entry, or MR_NULL to clear it.
+ */
+MR_INLINE void mr_xvm_isa_marshal_set(mr_xvm_isa_t *isa,
+                                      mr_xvm_isa_marshal_t *marshal) {
+    /* Check parameter */
+    MR_ASSERT((isa != MR_NULL) && MR_OBJECT_IS_INITED(isa));
+    MR_ASSERT(MR_OBJECT_IS_CLAZZES(isa, xvm_isa));
+
+    /* Set syscall marshal entry */
+    isa->marshal = marshal;
+}
+#endif /* defined(MR_USE_COMPONENT_XVM_MARSHAL) */
 
 /**
  * @brief This function registers an XVM ISA.

@@ -1,20 +1,19 @@
 # GDB 桩（Gdb）
 
-XVM 的 GDB 远程串行协议（RSP）适配器。宿主仅需注入字节收发回调，桩将标准 GDB
-命令映射到底层 [调试器](debug.md) 与 [虚拟机](xvm.md) 接口，支持单线程远程调试。
+XVM 的 GDB 远程串行协议（RSP）适配器。宿主仅需注入字节收发回调，桩将标准 GDB 命令映射到底层 [调试器](debug.md) 与 [虚拟机](xvm.md) 接口，支持单线程远程调试。
 
-| 项目   | 说明                                                                                           |
-|--------|------------------------------------------------------------------------------------------------|
-| 功能宏 | `MR_USE_COMPONENT_XVM_GDB`（依赖 `MR_USE_COMPONENT_XVM_DEBUG`）                                      |
-| 头文件 | `<mrX/components/xvm/mr_xvm_gdb.h>`（自动引入 `mr_xvm.h`）                                        |
-| 依赖   | [虚拟机](xvm.md)、[调试器](debug.md)、[内存分配](https://github.com/mrXena/mrX/blob/develop/document/libc/malloc.md)（仅 `mr_xvm_gdb_create`） |
-| 测试   | `tests/xvm.c`                                                                                  |
+| 项目   | 说明                                                                                                                                           |
+|--------|------------------------------------------------------------------------------------------------------------------------------------------------|
+| 功能宏 | `MR_USE_COMPONENT_XVM_GDB`（依赖 `MR_USE_COMPONENT_XVM_DEBUG`）                                                                                |
+| 头文件 | `<mrX/components/xvm/mr_xvm_gdb.h>`（自动引入 `mr_xvm.h`）                                                                                     |
+| 依赖   | [虚拟机](xvm.md)、[调试器](debug.md)、[内存分配](https://github.com/mrXena/mrX/blob/develop/documents/libc/malloc.md)（仅 `mr_xvm_gdb_create`） |
+| 测试   | `tests/xvm.c`                                                                                                                                  |
 
 ## 配置
 
 | 配置项                       | 类型 | 默认值 | 说明                                                                      |
 |------------------------------|------|--------|---------------------------------------------------------------------------|
-| `MR_USE_COMPONENT_XVM_GDB`      | bool | n      | 启用 GDB RSP 适配器                                                       |
+| `MR_USE_COMPONENT_XVM_GDB`   | bool | n      | 启用 GDB RSP 适配器                                                       |
 | `MR_CFG_XVM_GDB_PACKET_SIZE` | int  | 512    | 接收包缓冲字节数，范围 272~8192；作为 `PacketSize` 上报（受发送缓冲限制） |
 | `MR_CFG_XVM_GDB_REPLY_SIZE`  | int  | 512    | 发送应答缓冲字节数（含 `$` / `#xx` 框架），范围 272~8192                  |
 
@@ -89,17 +88,9 @@ mr_ssize_t gdb_poll(const void *rx_buf, mr_size_t rx_len) {
 
 ### 传输契约与并发约束
 
-- **短写与续传**：`ops->send()` 为必需回调；返回正数短写时桩在同一次发送尝试中继续推进，返回
-  `0` 时将剩余数据留在 `reply` 缓冲中待 `mr_xvm_gdb_flush()` 续传，返回负数时内部转换为
-  `-MR_EIO`（仅显式 `flush` 会返回该错误码，可通过 `mr_xvm_gdb_want_send()`
-  检测并重试）。
-- **无锁串行化**：GDB 会话与调试单元均无内部锁，`mr_xvm_gdb_recv()`、
-  `mr_xvm_gdb_flush()`、`attach`/`detach` 以及 `mr_xvm_execute()` 必须由宿主串行驱动；
-  `0x03`（Ctrl-C）仅通过设置 `HOLD` 门控生效，不能在多线程下异步抢占正在执行中的
-  `mr_xvm_execute()` 批次。
-- **回调上下文**：命令应答的 `send`/`flush` 运行在 `recv`/`flush`
-  调用者上下文中，而断点/单步停机包 `Snn` 通过调试探针在 `mr_xvm_execute()`
-  上下文中同步发送。
+- **短写与续传**：`ops->send()` 为必需回调；返回正数短写时桩在同一次发送尝试中继续推进，返回 `0` 时将剩余数据留在 `reply` 缓冲中待 `mr_xvm_gdb_flush()` 续传，返回负数时内部转换为 `-MR_EIO`（仅显式 `flush` 会返回该错误码，可通过 `mr_xvm_gdb_want_send()` 检测并重试）。
+- **无锁串行化**：GDB 会话与调试单元均无内部锁，`mr_xvm_gdb_recv()`、`mr_xvm_gdb_flush()`、`attach`/`detach` 以及 `mr_xvm_execute()` 必须由宿主串行驱动；`0x03`（Ctrl-C）仅通过设置 `HOLD` 门控生效，不能在多线程下异步抢占正在执行中的 `mr_xvm_execute()` 批次。
+- **回调上下文**：命令应答的 `send`/`flush` 运行在 `recv`/`flush` 调用者上下文中，而断点/单步停机包 `Snn` 通过调试探针在 `mr_xvm_execute()` 上下文中同步发送。
 
 ## API 速查
 
@@ -120,9 +111,5 @@ mr_ssize_t gdb_poll(const void *rx_buf, mr_size_t rx_len) {
 
 核心实现位于 `src/gdb.c`：
 
-- **逐字节解析器**：`parse.state` 在 `IDLE`（识别 `$` / `0x03` / 忽略输入 ACK）、
-  `DATA`（收集载荷并预留 NUL 结尾空间，超限回 `-` NAK）与 `CKSUM`（核对 2
-  位十六进制校验和）三态间流转。
-- **异常信号映射**：探针回调 `gdb_probe_entry()` 将 XVM 异常映射为 GDB 信号码发出：
-  `BREAK` → `S05`、`ILLEGAL` → `S04`、`DIV0` → `S08`、`ACCESS`/`ALIGN` → `S11`
-  、其余 → `S06`。
+- **逐字节解析器**：`parse.state` 在 `IDLE`（识别 `$` / `0x03` / 忽略输入 ACK）、`DATA`（收集载荷并预留 NUL 结尾空间，超限回 `-` NAK）与 `CKSUM`（核对 2 位十六进制校验和）三态间流转。
+- **异常信号映射**：探针回调 `gdb_probe_entry()` 将 XVM 异常映射为 GDB 信号码发出：`BREAK` → `S05`、`ILLEGAL` → `S04`、`DIV0` → `S08`、`ACCESS`/`ALIGN` → `S11`、其余 → `S06`。

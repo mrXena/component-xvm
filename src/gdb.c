@@ -266,7 +266,7 @@ static void gdb_probe_entry(void *priv, mr_xvm_return_t exec_ret,
     gdb = (mr_xvm_gdb_t *)priv;
 
     /* Report a stop */
-    if (exec_ret == MR_XVM_EXCEPT) {
+    if (exec_ret == MR_XVM_RETURN_EXCEPT) {
         len = gdb_reply_stop(reply, gdb_exception_signal(event->except.nr));
         gdb_reply_packet(gdb, reply, len);
     } else {

@@ -1,6 +1,9 @@
 __pycache__/
 *.pyc
 build/
+/include/mrX/xvmgen/
+/components/xvmgen/
+/src/xvmgen/
 isa/riscv32/Project/Build/
 isa/riscv32/Project/Build-*/
 isa/riscv32/Project/Firmware/

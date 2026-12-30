@@ -39,7 +39,7 @@ set(STARTUP_SOURCE "${PROJECT_DIR}/Startup/startup.s")
 set(LINKER_SCRIPT "${PROJECT_DIR}/Ld/linker.ld")
 set(FIRMWARE_DIR "${PROJECT_DIR}/Firmware")
 
-# Platform options (rv32im or rv32imc when MR_USE_MODULE_XVM_RISCV32_C is enabled)
+# Platform options (rv32im or rv32imc when MR_USE_COMPONENT_XVM_RISCV32_C is enabled)
 set(RISCV_MARCH "rv32im" CACHE STRING "RISC-V -march (selects newlib-nano multilib)")
 set(RISCV_FLAGS -march=${RISCV_MARCH} -mabi=ilp32)
 
@@ -49,12 +49,14 @@ set(NEWLIBC_NANO_SPEC --specs=nano.specs)
 # Collect source files
 file(GLOB PERIPHERAL_SOURCES CONFIGURE_DEPENDS "${PROJECT_DIR}/Peripheral/*.c")
 file(GLOB SOURCES CONFIGURE_DEPENDS "${PROJECT_DIR}/User/*.c")
+file(GLOB CALL_SOURCES CONFIGURE_DEPENDS "${PROJECT_DIR}/User/Call/*.c")
 
 # Define executable
 add_executable(${PROJECT_NAME}
         ${STARTUP_SOURCE}
         ${PERIPHERAL_SOURCES}
         ${SOURCES}
+        ${CALL_SOURCES}
 )
 set_target_properties(${PROJECT_NAME} PROPERTIES
         SUFFIX ".elf"

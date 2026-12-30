@@ -135,8 +135,9 @@ mr_xvm_return_t mr_xvm_debug_probe_leave(mr_xvm_t *xvm, mr_xvm_return_t exec_ret
 
     /* Step stop: exception, or a completed single-step */
     gate = (mr_uint32_t)mr_atomic_load(&probe->step_gate);
-    step_stop = (gate == MR_XVM_DEBUG_GATE_STEP) && (exec_ret == MR_XVM_NONE);
-    if ((exec_ret != MR_XVM_EXCEPT) && (!step_stop)) {
+    step_stop
+        = (gate == MR_XVM_DEBUG_GATE_STEP) && (exec_ret == MR_XVM_RETURN_NONE);
+    if ((exec_ret != MR_XVM_RETURN_EXCEPT) && (!step_stop)) {
         return exec_ret;
     }
 
@@ -151,10 +152,10 @@ mr_xvm_return_t mr_xvm_debug_probe_leave(mr_xvm_t *xvm, mr_xvm_return_t exec_ret
 
     /* Call probe entry */
     entry(priv, exec_ret, event);
-    if (exec_ret != MR_XVM_NONE) {
+    if (exec_ret != MR_XVM_RETURN_NONE) {
         event->none.step = 0;
     }
-    return MR_XVM_NONE;
+    return MR_XVM_RETURN_NONE;
 }
 
 mr_err_t mr_xvm_debug_break_insert(mr_xvm_t *xvm, mr_uint64_t addr) {

@@ -162,7 +162,7 @@ static inline int syscall7(int nr, int param0, int param1, int param2,
 }
 
 /**
- * @brief This function exits the XVM cleanly (syscall 0 -> MR_XVM_EXIT).
+ * @brief This function exits the XVM cleanly (syscall 0 -> MR_XVM_RETURN_EXIT).
  *
  * @param code The exit code passed in a0.
  */

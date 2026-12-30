@@ -36,7 +36,7 @@ void xvm_riscv32_syscall_writeback(core_t *core);
  *
  * @param core The RISCV32 core.
  * @param event The XVM event to fill.
- * @return MR_XVM_SYSCALL or MR_XVM_EXIT.
+ * @return MR_XVM_RETURN_SYSCALL or MR_XVM_RETURN_EXIT.
  */
 mr_xvm_return_t xvm_riscv32_syscall_handle(core_t *core,
                                            mr_xvm_event_t *event);

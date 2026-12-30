@@ -157,6 +157,7 @@ static mr_err_t xvm_riscv32_load(mr_xvm_t *xvm) {
         core->miss_pc[i] = MR_UINT32_MAX;
     }
 #if defined(MR_USE_COMPONENT_XVM_RISCV32_LOOP_SHARED)
+    core->loop_hot.desc.branch_pc = MR_UINT32_MAX;
     core->low_yield_pc = MR_UINT32_MAX;
     core->low_yield_cnt = 0U;
     core->low_yield_skip = 0U;
@@ -319,6 +320,13 @@ static mr_err_t xvm_riscv32_interrupt(mr_xvm_t *xvm, mr_uint32_t irq,
 }
 
 static void mr_xvm_isa_riscv32_init(void) {
+#if defined(MR_USE_COMPONENT_XVM_MARSHAL)
+    /* Set syscall marshal entry */
+    extern mr_xvm_isa_marshal_t mr_xvm_riscv32_marshal;
+    mr_xvm_isa_marshal_set(&__xvm_riscv32_isa, mr_xvm_riscv32_marshal);
+#endif /* defined(MR_USE_COMPONENT_XVM_MARSHAL) */
+
+    /* Register XVM RISCV32 ISA */
     mr_xvm_isa_register(&__xvm_riscv32_isa);
 }
 MR_INIT_EXPORT(mr_xvm_isa_riscv32_init, MR_INIT_LEVEL_MODULE);

@@ -28,6 +28,9 @@ static mr_err_t xvm_isa_init(mr_xvm_isa_t *isa, const mr_clazz_t *clazz,
     isa->next = MR_NULL;
     isa->ops = ops;
     isa->target = target;
+#if defined(MR_USE_COMPONENT_XVM_MARSHAL)
+    isa->marshal = MR_NULL;
+#endif /* defined(MR_USE_COMPONENT_XVM_MARSHAL) */
 
     /* Init object */
     return mr_object_init((mr_object_t *)isa, clazz);

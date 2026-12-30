@@ -127,11 +127,11 @@ typedef struct clint_control {
 #define MR_CFG_XVM_RISCV32_LOOP_CACHE_SIZE (32U)
 #endif /* !defined(MR_CFG_XVM_RISCV32_LOOP_CACHE_SIZE) */
 #if !defined(MR_CFG_XVM_RISCV32_LOOP_MISS_SIZE)
-#define MR_CFG_XVM_RISCV32_LOOP_MISS_SIZE  (4U)
+#define MR_CFG_XVM_RISCV32_LOOP_MISS_SIZE (4U)
 #endif /* !defined(MR_CFG_XVM_RISCV32_LOOP_MISS_SIZE) */
 #if defined(MR_USE_COMPONENT_XVM_RISCV32_LOOP_SHARED)
 #if !defined(MR_CFG_XVM_RISCV32_LOOP_POOL_SIZE)
-#define MR_CFG_XVM_RISCV32_LOOP_POOL_SIZE  (32U)
+#define MR_CFG_XVM_RISCV32_LOOP_POOL_SIZE (32U)
 #endif /* !defined(MR_CFG_XVM_RISCV32_LOOP_POOL_SIZE) */
 #if !defined(MR_CFG_XVM_RISCV32_LOOP_ARENA_SIZE)
 #define MR_CFG_XVM_RISCV32_LOOP_ARENA_SIZE (256U)
@@ -199,15 +199,15 @@ typedef struct loop_uop {
     mr_uint8_t rs2;
 } loop_uop_t;
 
-/* Compact decoded loop descriptor (36 bytes) */
+/* Compact decoded loop descriptor (28 bytes) */
 typedef struct loop_desc {
     mr_uint32_t branch_pc;
     mr_uint32_t loop_start;
-    mr_uint32_t branch_next;
     union {
         struct {
-            mr_int32_t off0;
-            mr_int32_t off1;
+            /* Signed 12-bit offsets plus at most one pointer step */
+            mr_int16_t off0;
+            mr_int16_t off1;
             mr_uint8_t width_shift;
             mr_uint8_t load_funct3;
             mr_uint8_t r2;
@@ -222,11 +222,9 @@ typedef struct loop_desc {
             mr_uint8_t callee_end;
             mr_uint8_t elided_call;
             mr_uint8_t elided_ret;
-#if defined(MR_USE_COMPONENT_XVM_RISCV32_LOOP_SHARED)
-            mr_uint8_t has_exit;
-#endif /* defined(MR_USE_COMPONENT_XVM_RISCV32_LOOP_SHARED) */
         } dec;
     } u;
+    mr_uint8_t branch_len;
     mr_uint8_t kind;
     mr_uint8_t instr_count;
     mr_uint8_t branch_funct3;
@@ -234,14 +232,18 @@ typedef struct loop_desc {
     mr_uint8_t r1;
 } loop_desc_t;
 
-#if !defined(MR_USE_COMPONENT_XVM_RISCV32_LOOP_SHARED)
-/* Private decoded loop cache slot */
+#if defined(MR_USE_COMPONENT_XVM_RISCV32_LOOP_SHARED)
+#define CORE_LOOP_LOCAL_UOPS            (4U)
+#else
+#define CORE_LOOP_LOCAL_UOPS            (MR_CFG_XVM_RISCV32_LOOP_CACHE_SIZE - 1U)
+#endif /* defined(MR_USE_COMPONENT_XVM_RISCV32_LOOP_SHARED) */
+
+/* Private loop cache slot type */
 typedef struct loop_private_slot {
     loop_desc_t desc;
-    loop_uop_t uops[MR_CFG_XVM_RISCV32_LOOP_CACHE_SIZE - 1U];
-    mr_uint8_t offs[MR_CFG_XVM_RISCV32_LOOP_CACHE_SIZE - 1U];
+    loop_uop_t uops[CORE_LOOP_LOCAL_UOPS];
+    mr_uint8_t offs[CORE_LOOP_LOCAL_UOPS];
 } loop_private_slot_t;
-#endif /* !defined(MR_USE_COMPONENT_XVM_RISCV32_LOOP_SHARED) */
 #endif /* defined(MR_USE_COMPONENT_XVM_RISCV32_LOOP_ACCEL) */
 
 /* RISCV32 core type */
@@ -260,6 +262,7 @@ typedef struct core {
 #if defined(MR_USE_COMPONENT_XVM_RISCV32_LOOP_ACCEL)
     mr_uint32_t miss_pc[CORE_LOOP_MISS_FILTER_SIZE];
 #if defined(MR_USE_COMPONENT_XVM_RISCV32_LOOP_SHARED)
+    loop_private_slot_t loop_hot;
     mr_uint32_t image_hash;
     mr_uint32_t low_yield_pc;
     mr_uint8_t low_yield_cnt;
@@ -317,17 +320,6 @@ typedef struct core {
     ((CORE_MMIO_SIZE >= (_size)) && ((_addr) >= CORE_MMIO_BASE)                \
      && ((_addr) <= (CORE_MMIO_END - (_size))))
 
-/* Native little-endian unaligned memcpy builtin detection */
-#if defined(__BYTE_ORDER__) && (__BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__)
-#if defined(__has_builtin)
-#if __has_builtin(__builtin_memcpy)
-#define CORE_USE_BUILTIN_MEMCPY         (1)
-#endif /* __has_builtin(__builtin_memcpy) */
-#elif defined(__GNUC__)
-#define CORE_USE_BUILTIN_MEMCPY         (1)
-#endif /* defined(__has_builtin) */
-#endif /* defined(__BYTE_ORDER__) && (__BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__) */
-
 /**
  * @brief This function loads an 8-bit value from memory.
  *
@@ -345,14 +337,7 @@ MR_INLINE mr_uint8_t core_load8(const mr_uint8_t *memory) {
  * @return The loaded value.
  */
 MR_INLINE mr_uint16_t core_load16(const mr_uint8_t *memory) {
-#if defined(CORE_USE_BUILTIN_MEMCPY)
-    mr_uint16_t value;
-
-    __builtin_memcpy(&value, memory, sizeof(value));
-    return value;
-#else
     return (mr_uint16_t)memory[0] | ((mr_uint16_t)memory[1] << 8);
-#endif /* defined(CORE_USE_BUILTIN_MEMCPY) */
 }
 
 /**
@@ -362,15 +347,8 @@ MR_INLINE mr_uint16_t core_load16(const mr_uint8_t *memory) {
  * @return The loaded value.
  */
 MR_INLINE mr_uint32_t core_load32(const mr_uint8_t *memory) {
-#if defined(CORE_USE_BUILTIN_MEMCPY)
-    mr_uint32_t value;
-
-    __builtin_memcpy(&value, memory, sizeof(value));
-    return value;
-#else
     return (mr_uint32_t)memory[0] | ((mr_uint32_t)memory[1] << 8)
          | ((mr_uint32_t)memory[2] << 16) | ((mr_uint32_t)memory[3] << 24);
-#endif /* defined(CORE_USE_BUILTIN_MEMCPY) */
 }
 
 /**
@@ -390,15 +368,8 @@ MR_INLINE void core_store8(mr_uint8_t *memory, mr_uint32_t value) {
  * @param value The value to store.
  */
 MR_INLINE void core_store16(mr_uint8_t *memory, mr_uint32_t value) {
-#if defined(CORE_USE_BUILTIN_MEMCPY)
-    mr_uint16_t raw;
-
-    raw = (mr_uint16_t)value;
-    __builtin_memcpy(memory, &raw, sizeof(raw));
-#else
     memory[0] = (mr_uint8_t)value;
     memory[1] = (mr_uint8_t)(value >> 8);
-#endif /* defined(CORE_USE_BUILTIN_MEMCPY) */
 }
 
 /**
@@ -408,14 +379,10 @@ MR_INLINE void core_store16(mr_uint8_t *memory, mr_uint32_t value) {
  * @param value The value to store.
  */
 MR_INLINE void core_store32(mr_uint8_t *memory, mr_uint32_t value) {
-#if defined(CORE_USE_BUILTIN_MEMCPY)
-    __builtin_memcpy(memory, &value, sizeof(value));
-#else
     memory[0] = (mr_uint8_t)value;
     memory[1] = (mr_uint8_t)(value >> 8);
     memory[2] = (mr_uint8_t)(value >> 16);
     memory[3] = (mr_uint8_t)(value >> 24);
-#endif /* defined(CORE_USE_BUILTIN_MEMCPY) */
 }
 
 /**
