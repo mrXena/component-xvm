@@ -66,8 +66,8 @@ python scripts kconfig
 
 | 方式 | `MR_USE_COMPONENT_XVM_MARSHAL` | 编译宿主前的准备 |
 |---|---|---|
-| 原始系统调用（本页示例） | **关闭** | 直接读写 `event.syscall`，无需生成文件 |
-| [VIDL 加法示例](vidlc.md#快速上手) | 开启（默认） | 生成两端代码，编译宿主分发器和手写回调，用 `calc_add(9, 33)` 构建客户机 |
+| 原始系统调用（本页示例） | 关闭（默认） | 直接读写 `event.syscall`，无需生成文件 |
+| [VIDL 加法示例](vidlc.md#快速上手) | **开启** | 生成两端代码，编译宿主分发器和手写回调，用 `calc_add(9, 33)` 构建客户机 |
 | 暂时没有服务，保留分发入口 | 开启 | 新工程可执行 `python scripts vidlc --empty`；该命令会覆盖已有宿主绑定 |
 
 `mrX::mrx` 收集 `components/` 下的 C 源文件。手工维护构建清单时，加入 `components/xvm/` 下的核心和后端源码；启用 VIDL 时还要加入 `components/xvmgen/` 下的分发器。宿主头文件搜索路径应包含 mrX 的 `include/`。

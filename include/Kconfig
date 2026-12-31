@@ -29,7 +29,7 @@ config MR_CFG_XVM_SYSCALL_PARAM_NUM
 config MR_USE_COMPONENT_XVM_MARSHAL
     depends on MR_USE_COMPONENT_XVM
     bool "Use XVM syscall marshalling"
-    default y
+    default n
     help
         Enable mr_xvm_syscall() and the ISA marshal callback. Generate the
         host bindings with vidlc before building the RV32 backend.

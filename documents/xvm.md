@@ -15,7 +15,7 @@
 | 配置项 | 类型 | 默认值 | 说明 |
 |---|---|---|---|
 | `MR_USE_COMPONENT_XVM` | bool | n | 启用核心，使用前需要注册 ISA |
-| `MR_USE_COMPONENT_XVM_MARSHAL` | bool | y | 启用 `mr_xvm_syscall()` 和 ISA 分发入口，编译前运行 `vidlc` |
+| `MR_USE_COMPONENT_XVM_MARSHAL` | bool | n | 启用 `mr_xvm_syscall()` 和 ISA 分发入口，编译前运行 `vidlc` |
 | `MR_CFG_XVM_SYSCALL_PARAM_NUM` | int | 7 | 系统调用参数槽数。开启 Marshal 时 3～64，否则 1～64 |
 | `MR_USE_COMPONENT_XVM_MMIO` | bool | n | 允许为实例注册外设区域 |
 | `MR_CFG_XVM_MMIO_NUM` | int | 8 | 每实例的用户区域数，1～64 |

@@ -2,12 +2,10 @@
 
 [mrX XVM](https://github.com/mrXena/component-xvm) 的 RISC-V 32 位解释器。宿主安装 `xvm-isa-riscv32` 后可以按名称 `"riscv32"` 创建虚拟机；客户机使用独立的 `Project/` 工程生成裸机固件。
 
-[功能概览](#功能概览) · [安装与配置](#安装与配置) · [快速上手](#快速上手) · [内存与外设映射](#内存与外设映射) · [常见问题](#常见问题)
-
 ## 功能概览
 
 | 项目 | 说明 |
-|---|---|
+|:---|:---|
 | 包名 / 目录 | `xvm-isa-riscv32` / `isa/riscv32` |
 | 宿主接口 | `<mrX/components/xvm/mr_xvm.h>`，使用 `mr_xvm_init` 或 `mr_xvm_create` |
 | 指令集 | RV32IM，可选 RV32C，机器模式 CSR、trap 和 `MRET` |
@@ -16,7 +14,7 @@
 
 ## 安装与配置
 
-在 **mrX 根目录**执行。已安装核心包时跳过第一条安装命令，两个包应固定在相同版本。
+在 **`mrX/` 根目录**执行。已安装核心包时跳过第一条安装命令，两个包应固定在相同版本。
 
 ```bash
 python scripts package install https://github.com/mrXena/component-xvm.git --ref main
@@ -25,7 +23,7 @@ python scripts package status --check
 python scripts kconfig
 ```
 
-启用 `MR_USE_COMPONENT_XVM` 和 `MR_USE_COMPONENT_XVM_RISCV32`。直接处理寄存器事件时关闭 `MR_USE_COMPONENT_XVM_MARSHAL`；保留默认值时先按 [VIDL 手册](../../documents/vidlc.md) 生成宿主绑定。
+启用 `MR_USE_COMPONENT_XVM` 和 `MR_USE_COMPONENT_XVM_RISCV32`。`MR_USE_COMPONENT_XVM_MARSHAL` 默认关闭（适合直接处理原始寄存器事件）；使用 VIDL 生成宿主绑定时再显式开启并参考 [VIDL 手册](../../documents/vidlc.md)。
 
 安装清单只复制 `include/`、`src/`、本页和许可证。以下构建命令均在[组件源码仓库](https://github.com/mrXena/component-xvm/tree/main/isa/riscv32)中执行。使用现成镜像可直接阅读内存布局。
 
@@ -136,8 +134,12 @@ python Tools\bin2c.py Firmware\Project.bin guest_image.h
 
 ## 文档导航
 
-[XVM 运行手册](../../documents/xvm.md) · [VIDL 编译器](../../documents/vidlc.md) · [GDB 调试](../../documents/gdb.md) · [CI 验证](https://github.com/mrXena/component-xvm/blob/main/ci/README.md)
+| 分类 | 文档 | 说明 |
+|:---|:---|:---|
+| **核心与接口** | [XVM 运行手册](../../documents/xvm.md) · [接入指南](../../documents/usage.md) | 生命周期、内存布局与宿主运行循环 |
+| **工具与调试** | [VIDL 编译器](../../documents/vidlc.md) · [GDB 调试](../../documents/gdb.md) | 接口代码生成与远程调试 |
+| **验证与 CI** | [CI 验证](https://github.com/mrXena/component-xvm/blob/main/ci/README.md) | 任务矩阵与本地复现 |
 
 ## 许可证
 
-[Apache-2.0](LICENSE)
+本项目基于 [Apache-2.0](LICENSE) 许可证开源。
