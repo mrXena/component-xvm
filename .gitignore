@@ -4,6 +4,11 @@ build/
 /include/mrX/xvmgen/
 /components/xvmgen/
 /src/xvmgen/
+/Include/Call/
+/User/Call/
+isa/riscv32/Project/Include/Call/
+isa/riscv32/Project/User/Call/
+isa/riscv32/Project/guest_image.h
 isa/riscv32/Project/Build/
 isa/riscv32/Project/Build-*/
 isa/riscv32/Project/Firmware/

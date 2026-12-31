@@ -11,220 +11,124 @@
 
 简体中文 | [English](README_en.md)
 
-[mrX](https://github.com/mrXena/mrX) 可选组件，提供按指令步数调度的可扩展虚拟机框架（XVM）：宿主按步数预算驱动客户机执行，客户机通过系统调用和异常事件与宿主交互，指令集架构（ISA）以运行期注册方式插拔。核心包 `xvm` 提供调度框架、MMIO 映射、调试器与 GDB 远程串口协议桩；ISA 后端以独立包发布，当前提供 `"riscv32"` 包（`xvm-isa-riscv32`），覆盖 RV32IM 指令集、机器模式 CSR/trap、外部中断注入、可选 RV32C 压缩指令与紧循环预解码加速。
+**XVM** 是 [mrX](https://github.com/mrXena/mrX) 的可选虚拟机组件。宿主应用为客户机固件提供内存，按步数分批执行，处理系统调用、异常和退出事件。MCU 和 PC 上的宿主可以运行同一份 RV32 镜像。
 
 [快速开始](#快速开始) · [文档目录](documents/README.md) · [本地验证与持续集成](#本地验证与持续集成)
 
 ## 架构概览
 
 ```text
-Application -> mr_xvm_execute(step) -> SYSCALL / EXCEPT / EXIT / NONE events
-                     |
-              src/xvm.c        状态机、CAS 执行锁与事件封装
-              src/isa/isa.c    运行期 ISA 注册表
-                     |
-       isa/riscv32（xvm-isa-riscv32 包）
-       RV32IM / RV32C 取指-译码-执行、CSR/trap、外部中断、紧循环预解码
-                     |
-       只读镜像 [0, image_size) + 可写 RAM（entry 起）+ 可选 MMIO 区域
+Host application                              Guest firmware
+  mr_xvm_execute(xvm, event, step)               main()
+            |                                      |
+       XVM core  ---- ISA: "riscv32" --------> RV32IM / RV32IMC
+            |                                      |
+       Host service <---- SYSCALL ---------------- ECALL
+       Device model <---- MMIO ------------------- load / store
+       GDB client   <---- RSP stub + debug probe
 ```
+
+宿主调用 `mr_xvm_execute()` 推进客户机运行。收到系统调用后，XVM 暂停实例，由宿主处理请求并决定何时调用 `mr_xvm_resume()`。宿主可以在等待设备响应时执行其他任务。
 
 ## 核心特性
 
-| 应用需求         | 入口                                | 说明                                                     |
-|------------------|-------------------------------------|----------------------------------------------------------|
-| 创建并运行虚拟机 | `mr_xvm_init()` / `mr_xvm_create()` | 绑定 ISA，加载只读镜像与可写 RAM，按步数预算执行         |
-| 宿主与客户机交互 | `mr_xvm_execute()`                  | 返回系统调用、异常、退出或预算耗尽事件                   |
-| 外设寄存器映射   | `mr_xvm_mmio_register()`            | 可选 MMIO 区域回调，最多 `MR_CFG_XVM_MMIO_NUM` 个区域    |
-| 断点与单步调试   | [调试器](documents/debug.md)             | 地址断点表与探针步进门控，无需修改客户机代码             |
-| 远程调试         | [GDB RSP 桩](documents/gdb.md)           | 适配 GDB 远程串口协议，宿主只需提供字节收发回调          |
-| 自定义指令集     | `mr_xvm_isa_register()`             | 实现 `mr_xvm_isa_ops_t` 并在运行期注册                   |
-| RISC-V 32 客户机 | `"riscv32"` 后端                    | RV32IM、可选 RV32C、CSR/trap、外部中断与紧循环预解码加速 |
+| 模块 | 功能 |
+|---|---|
+| [虚拟机核心](documents/xvm.md) | 静态或动态创建实例，加载镜像，按步数调度，访问寄存器和内存 |
+| [RV32 后端](https://github.com/mrXena/component-xvm/blob/main/isa/riscv32/README.md) | RV32IM、可选 RV32C、机器模式 CSR、异常、中断和循环加速 |
+| [系统调用](documents/xvm.md#系统调用) | 直接读写参数槽，或通过 [VIDL](documents/vidlc.md) 生成客户机 C 函数和宿主分发器 |
+| [外设与指令集扩展](documents/xvm.md#mmio-区域) | 按地址注册 MMIO 回调，按名称注册[自定义 ISA](documents/xvm.md#自定义-isa) |
+| [调试探针](documents/debug.md) · [GDB](documents/gdb.md) | 地址断点、单步、寄存器与内存读写，宿主提供串口或 TCP 通道 |
 
 ## 目录结构
 
 ```text
 component-xvm/
-├── include/        # mr_xvm.h 与 ISA/MMIO/调试/GDB 头文件、Kconfig
-├── src/            # 核心调度、ISA 注册表、调试器与 GDB 桩
-├── isa/riscv32/    # xvm-isa-riscv32 包：后端源码 + Compiler/ 工具链 + Project/ 固件模板
-├── scripts/vidlc/  # VIDL → C
-├── documents/      # XVM, VIDL, GDB
-├── tests/          # XVM, VIDL, RV32
-├── ci/run.py       # 本地验证入口
-└── package.toml    # xvm
+├── include/         # XVM 公共头文件与 Kconfig
+├── src/             # 执行控制、ISA 注册、调试探针与 GDB 桩
+├── isa/riscv32/     # 独立后端包、客户机工程 Project/ 和工具链 Compiler/
+├── scripts/vidlc/   # 从接口定义生成宿主与客户机 C 代码
+├── documents/       # 使用手册和接口约定
+├── tests/           # C 用例、VIDL 接口与 Python 测试
+├── ci/              # 跨仓集成测试入口
+└── package.toml     # 核心包 xvm 的安装清单
 ```
 
 ## 安装与配置
 
-准备 Python 3.11+ 和 Git，在 mrX `develop` 根目录执行。示例使用 `main`，正式工程请固定完整提交 ID。核心包 `xvm` 与 ISA 包分开安装和卸载：只需要框架或自定义 ISA 时可以不安装 `xvm-isa-riscv32`；未安装该包时 `"riscv32"` 后端及对应 Kconfig 选项不可用。
+准备 Python 3.11+、Git 和支持包命令插件的 [mrX](https://github.com/mrXena/mrX)。将本仓库放在 `mrX/` 的同级目录 `component-xvm/`，在 **mrX 根目录**执行：
 
 ```bash
 python -m pip install -r scripts/requirements.txt
-python scripts package install https://github.com/mrXena/component-xvm.git --ref main
-python scripts package install https://github.com/mrXena/component-xvm.git --path isa/riscv32 --ref main
+python scripts package install ../component-xvm
+python scripts package install ../component-xvm --path isa/riscv32
 python scripts package status --check
 python scripts kconfig
 ```
 
-在 `XVM: Virtual machine` 菜单中启用 `Use XVM`，运行 RV32 固件还需启用 `Use RISC-V32`。根据系统调用的处理方式选择 `Use XVM syscall marshalling`：
+`xvm` 提供核心和 `vidlc` 命令，`xvm-isa-riscv32` 注册 `"riscv32"` 后端。客户机工程和交叉编译器保留在源码仓库中。使用 Git 或 `packages.toml` 安装见[接入指南](documents/usage.md#安装组件)。
 
-- **使用 VIDL（默认开启）**：构建前执行 `python scripts vidlc syscall.vidl`。接口以 `group` 分组、组内用 `@id(...)` 声明动作，Host 用 `MR_XVM_SYSCALL(group, action)` 接入。生成器同时输出 Host 绑定和 Guest 的 `Include/Call/<group>.h`、`User/Call/<group>.c`；可用 `--guest-inc-dir` / `--guest-src-dir` 指定 Guest 工程的根目录。可选 `--stub-dir User/Syscall` 生成不覆盖已有实现的 Host 回调模板。新工程暂时没有接口时可执行 `python scripts vidlc --empty`，该命令会覆盖已有 Host 绑定。
-- **手动处理事件**：关闭该选项，直接读取 `event.syscall` 并写回返回值。无需生成绑定。
+在 `XVM: Virtual machine` 菜单中启用 `Use XVM` 和 `Use RISC-V32`，再选择系统调用方式：
 
-CMake 目标 `mrX::mrx` 自动收集 `components/xvm/` 和生成目录 `components/xvmgen/` 下的源文件；Guest 工程需把 `--guest-inc-dir`（默认 `Include`）加入头文件搜索路径并编译 `--guest-src-dir`（默认 `User`）下的 `Call/*.c`。手工维护工程时添加相应的 `.c` 文件和 mrX 的 `include/` 搜索路径。完整示例、数组语义和错误处理见 [VIDL 编译器](documents/vidlc.md)。下方快速上手示例手动处理系统调用，运行前请关闭 `MR_USE_COMPONENT_XVM_MARSHAL`。
-
-### 配置项
-
-| 配置项                                     | 类型 | 默认值 | 说明                                                                         |
-|--------------------------------------------|------|--------|------------------------------------------------------------------------------|
-| `MR_USE_COMPONENT_XVM`                     | bool | n      | XVM 核心总开关                                                               |
-| `MR_USE_COMPONENT_XVM_MARSHAL`             | bool | y      | 启用系统调用参数转换与 `mr_xvm_syscall()`，需要生成绑定                      |
-| `MR_CFG_XVM_SYSCALL_PARAM_NUM`             | int  | 7      | 系统调用参数槽数，开启 marshalling 时为 3~64，关闭时为 1~64                  |
-| `MR_USE_COMPONENT_XVM_MMIO`                | bool | n      | 启用 MMIO 外设区域映射接口                                                   |
-| `MR_CFG_XVM_MMIO_NUM`                      | int  | 8      | 单个虚拟机实例最多注册的 MMIO 区域数，范围 1~64                              |
-| `MR_USE_COMPONENT_XVM_DEBUG`               | bool | n      | 启用调试断点表与探针步进门控                                                 |
-| `MR_CFG_XVM_BREAKPOINT_NUM`                | int  | 16     | 每个虚拟机的地址断点槽数，范围 1~64                                          |
-| `MR_USE_COMPONENT_XVM_GDB`                 | bool | n      | 启用 GDB RSP 适配器（依赖调试器）                                            |
-| `MR_CFG_XVM_GDB_PACKET_SIZE`               | int  | 512    | GDB 接收包缓冲字节数，范围 272~8192                                          |
-| `MR_CFG_XVM_GDB_REPLY_SIZE`                | int  | 512    | GDB 应答缓冲字节数，范围 272~8192                                            |
-| `MR_USE_COMPONENT_XVM_RISCV32`             | bool | n      | 启用 RISC-V 32 位 ISA 后端（需安装 `xvm-isa-riscv32`），注册名为 `"riscv32"` |
-| `MR_USE_COMPONENT_XVM_RISCV32_C`           | bool | n      | 启用 RV32C 压缩指令扩展（16/32 位混合取指）                                  |
-| `MR_USE_COMPONENT_XVM_RISCV32_LOOP_ACCEL`  | bool | y      | 启用紧循环预解码加速（需同时启用 RISCV32）                                   |
-| `MR_CFG_XVM_RISCV32_LOOP_CACHE_SIZE`       | int  | 32     | 单个预解码循环块最大指令数，范围 5~64                                        |
-| `MR_CFG_XVM_RISCV32_LOOP_MISS_SIZE`        | int  | 4      | 循环负缓存条目数，范围 1~16                                                  |
-| `MR_USE_COMPONENT_XVM_RISCV32_LOOP_SHARED` | bool | y      | 使用全局共享循环池；关闭时改用每实例私有槽                                   |
-| `MR_CFG_XVM_RISCV32_LOOP_POOL_SIZE`        | int  | 32     | 共享池循环头槽位数，范围 4~64                                                |
-| `MR_CFG_XVM_RISCV32_LOOP_ARENA_SIZE`       | int  | 256    | 共享池微操作环形 Arena 容量，范围 64~1024                                    |
-| `MR_CFG_XVM_RISCV32_LOOP_PRIVATE_SLOTS`    | int  | 1      | 关闭共享池时每实例私有循环槽数，范围 1~2                                     |
-
-也可以在工程 `packages.toml` 中声明核心包和所需 ISA 包并执行 `python scripts package sync`：
-
-```toml
-[packages]
-xvm = { git = "https://github.com/mrXena/component-xvm.git", ref = "main" }
-xvm-isa-riscv32 = { git = "https://github.com/mrXena/component-xvm.git", path = "isa/riscv32", ref = "main" }
-```
-
-卸载时按需执行 `python scripts package uninstall xvm-isa-riscv32` 和 `python scripts package uninstall xvm`，然后重新运行 `python scripts kconfig`。卸载会保留生成文件。旧版绑定和回调模板的升级步骤见 [VIDL 编译器](documents/vidlc.md)。
-
-安装后可离线查阅 `components/xvm/README.md`。`isa/riscv32` 目录中的 `Compiler/` 配套 GCC 工具链与 `Project/` 客户机固件模板只保留在组件仓库内，不随包安装到 mrX。
+| 方式 | `MR_USE_COMPONENT_XVM_MARSHAL` | 编译宿主前 |
+|---|---|---|
+| 下方快速开始 | **关闭** | 直接处理 `event.syscall`，无需生成文件 |
+| [VIDL 接口](documents/vidlc.md) | 开启（默认） | 运行 `python scripts vidlc syscall.vidl`，实现并编译宿主回调 |
 
 ## 快速开始
 
-客户机固件使用配套 ISA 包中的模板和工具链生成。先编辑 `isa/riscv32/Project/User/main.c`，例如发起一次 1 号系统调用：
+在 `isa/riscv32/Project/User/main.c` 中，客户机通过 1 号系统调用把 `9` 传给宿主：
 
 ```c
-#include "Core/riscv32.h"
 #include "Lib/syscall.h"
 
 int main(void) {
-    return syscall1(1, 9); /* 触发 MR_XVM_RETURN_SYSCALL，宿主返回值写回 a0 */
+    return syscall1(1, 9);
 }
 ```
 
-在 `isa/riscv32/Project` 目录构建固件（默认 RV32IM；启用 `MR_USE_COMPONENT_XVM_RISCV32_C` 时使用 `firmware-c`），再用 `Tools/bin2c.py` 生成宿主工程可包含的头文件：
-
-```bat
-cd isa\riscv32\Project
-StartBuild.bat firmware
-python Tools\bin2c.py Firmware\Project.bin guest_image.h
-```
-
-`StartBuild.bat` 使用仓库内 `Compiler/riscv-none-elf-gcc` 生成 `Project/Firmware/Project.bin`；`guest_image.h` 提供 `guest_image[]` 与 `GUEST_IMAGE_SIZE`。模板链接脚本约定 FLASH 从 `0x00000000` 开始、RAM 从 `0x20000000` 开始。
-
-宿主先调用 `mr_user_init()`（内置 `"riscv32"` 通过 `MR_INIT_LEVEL_MODULE` 级别的 user-initcall 注册），再初始化并运行虚拟机：
+宿主在执行循环中收到 `MR_XVM_RETURN_SYSCALL`，确认 `event.syscall.nr == 1` 后，写入结果并恢复客户机：
 
 ```c
-#include <mrX/components/xvm/mr_xvm.h>
-#include "guest_image.h" /* 由 Firmware/Project.bin 生成 */
-
-#define GUEST_RAM_BASE                  (0x20000000UL)
-#define GUEST_RAM_SIZE                  (2048U)
-
-void run_guest(void) {
-    mr_xvm_return_t exec_ret;
-    mr_xvm_event_t event;
-    mr_uint8_t data[GUEST_RAM_SIZE];
-    mr_xvm_t xvm;
-    mr_err_t ret;
-
-    /* 初始化 XVM */
-    ret = mr_xvm_init(&xvm, "riscv32", data, GUEST_RAM_SIZE);
-    if (ret != 0) {
-        return;
-    }
-
-    /* 加载客户机镜像，PC 从复位向量 0 开始执行 */
-    ret = mr_xvm_load(&xvm, guest_image, GUEST_IMAGE_SIZE, GUEST_RAM_BASE);
-    if (ret != 0) {
-        mr_xvm_del(&xvm);
-        return;
-    }
-
-    /* 运行虚拟机 */
-    while (1) {
-        exec_ret = mr_xvm_execute(&xvm, &event, 100);
-        if (exec_ret != MR_XVM_RETURN_SYSCALL) {
-            /* MR_XVM_RETURN_NONE / MR_XVM_RETURN_EXCEPT / MR_XVM_RETURN_EXIT */
-            break;
-        }
-
-        /* 处理系统调用：event.syscall.nr 取自 A7，param[0..6] 取自 A0~A6 */
-        *event.syscall.ret = 42;
-        mr_xvm_resume(&xvm);
-    }
-
-    /* 删除 XVM */
-    mr_xvm_del(&xvm);
-}
+*event.syscall.ret = *event.syscall.param[0] + 33U;
+ret = mr_xvm_resume(&vm);
 ```
 
-- `mr_xvm_init()` 初始化静态虚拟机并绑定 ISA，找不到 ISA 返回 `-MR_ENOENT`；`mr_xvm_create()` 在堆上一次性分配对象与 RAM。
-- `mr_xvm_load()` 清零 RAM、复位 ISA、清空断点并进入 `RUNNING`；`mr_xvm_execute()` 按步数预算驱动客户机，返回 `MR_XVM_RETURN_SYSCALL`、`MR_XVM_RETURN_EXCEPT`、`MR_XVM_RETURN_EXIT` 或 `MR_XVM_RETURN_NONE`。
-- RISCV32 约定 `A7` 为系统调用号（0 号约定为退出），`A0~A6` 对应 `event.syscall.param[0..6]`；宿主写回 `*event.syscall.ret` 并 `mr_xvm_resume()` 后，下次执行会将该值写回 `A0`。
-- 寄存器接口：`mr_xvm_reg_load()` / `mr_xvm_reg_store()`，RISCV32 中 0~31 为 `x0~x31`，32 为 `PC`；内存接口：`mr_xvm_datamem_load()` / `store()` / `map()`。
+下一批执行时，`syscall1()` 返回 `42`，客户机以此值退出。按[构建客户机](documents/usage.md#构建客户机)生成镜像，再将[完整的宿主示例](documents/usage.md#运行客户机)加入工程。`run_guest()` 读回退出码并核对成功后返回 `0`。
 
-完整的 API 速查、状态机、MMIO、循环缓存和自定义 ISA 说明见 [documents/xvm.md](documents/xvm.md)。
+需要传递结构体、字符串或数组时，可以用 [VIDL](documents/vidlc.md#快速上手) 将同一个例子改成 `calc_add(9, 33)`。宿主应用仍可自行决定何时分发和恢复。
 
 ## 运行语义与限制
 
-- **镜像与 RAM 分离**：`image` 仅保存宿主指针而不拷贝，须在运行期保持有效；RISCV32 将 `[0, image_size)` 映射为只读，`data` 缓冲开头用作 CPU/CSR 影子状态，其余部分从 `entry` 开始映射为可写 RAM。
-- **步进预算**：`mr_xvm_execute()` 的 `step` 是本次执行循环预算而非严格退休指令数，外部中断与客户机 trap 入口也会消耗预算；非 `RUNNING` 状态调用立即返回 `MR_XVM_RETURN_NONE`。
-- **单执行者锁**：`mr_xvm_load()` 与 `mr_xvm_execute()` 通过 CAS 锁串行化；该锁不保护 `reg_*`、`datamem_*`、`interrupt` 或调试接口，调用这些接口时应确保目标已暂停或由外部串行化。
-- **调试与 GDB 无锁**：调试单元与 GDB 会话均无内部锁，必须与 `mr_xvm_execute()` 由宿主串行驱动。
-- **对象生命周期**：跨上下文使用且可能并发调用 `mr_xvm_del()` 时，须先 `mr_xvm_get()`，用完再 `mr_xvm_put()`。
-- **异步系统调用**：XVM 与 RPC 等异步服务运行在不同线程或 workqueue 时，可在收到 `MR_XVM_RETURN_SYSCALL` 后暂停虚拟机并登记等待上下文，服务完成后写回响应再 `mr_xvm_resume()`；提交请求前先保存上下文与等待状态，禁止在 XVM work 内阻塞等待，`event.syscall` 内的指针在本次调用结束前不可重载镜像或删除 XVM。
-- **安全定位**：XVM 限制客户机只能访问显式映射区域，但未声明为面向恶意代码的安全沙箱，不可假定对任意不可信输入具备强隔离边界。
+- `MR_XVM_RETURN_NONE` 表示本批没有新事件。步数用完后可继续调度；若执行没有进展，检查实例状态和调试探针。
+- RV32 从 PC `0` 启动。`mr_xvm_load()` 的 `entry` 指定客户机 RAM 基址。运行期间保持镜像有效且只读。
+- 同一实例的访问需要串行化。异步调用与重载见[执行说明](documents/xvm.md)。运行不可信固件时需另行隔离。
 
 ## 常见问题
 
-- `mr_xvm_init()` 返回 `-MR_ENOENT`：ISA 未注册。确认已安装 `xvm-isa-riscv32` 并启用 `MR_USE_COMPONENT_XVM_RISCV32`，且 `mr_user_init()` 已在创建虚拟机之前调用（内置 ISA 通过 user-initcall 注册）。
-- `mr_xvm_load()` 失败或命中 `entry >= image_size` 断言：镜像与 RAM 区域不得重叠。模板链接脚本 FLASH 从 `0x00000000` 开始、RAM 从 `0x20000000` 开始，`entry` 应传 RAM 起始地址。
-- 宿主写客户机内存返回 `-MR_EPERM`：镜像区 `[0, image_size)` 只读；`datamem_*` 跨区访问会截断到当前映射区末尾，按返回字节数分段推进。
-- 系统调用后虚拟机不再推进：`MR_XVM_RETURN_SYSCALL` 会暂停虚拟机，宿主写回 `*event.syscall.ret` 并调用 `mr_xvm_resume()` 后才会继续；0 号系统调用约定为退出，直接返回 `MR_XVM_RETURN_EXIT`。
-- 断点或 GDB 不生效：调试器与 GDB 桩无内部锁，必须与 `mr_xvm_execute()` 由宿主串行驱动；GDB 报文缓冲默认 512 字节（最小 272），可按报文大小调整 `MR_CFG_XVM_GDB_PACKET_SIZE` 与 `MR_CFG_XVM_GDB_REPLY_SIZE`。
-- 循环加速未达预期：紧循环预解码默认启用并使用全局共享池；双热循环交替场景可将 `MR_CFG_XVM_RISCV32_LOOP_PRIVATE_SLOTS` 设为 2，或关闭 `MR_USE_COMPONENT_XVM_RISCV32_LOOP_SHARED` 改用每实例私有槽。
+| 现象 | 检查项 |
+|---|---|
+| `mr_xvm_init()` 返回 `-MR_ENOENT` | 确认已安装并启用 ISA，链接时保留初始化段，创建实例前调用 `mr_user_init()`。 |
+| 缺少 `mr_xvmgen.h` 或 `mr_xvm_riscv32_marshal` | 原始调用示例需关闭 marshal；使用 VIDL 时要生成并编译宿主绑定。 |
+| 客户机异常或超时 | 核对 RAM 容量、链接脚本、镜像和 RV32C 配置。可读取寄存器 32 查看 PC，或[连接 GDB](documents/gdb.md#连接-gdb)。 |
 
 ## 本地验证与持续集成
 
-使用 Windows 上的 MinGW-w64 GCC（`win64` / `win32`）或 MSYS2 CLANG64（`win64-sanitizers`，启用 ASan / UBSan）。`tests/xvm.c` 的 `xvm` 套件覆盖核心生命周期、ISA 注册表、RV32IM/RV32C 指令、CSR/trap、外部中断、MMIO、循环预解码加速以及调试器与 GDB 桩的端到端行为。测试读取本仓库工作树，在独立框架快照中安装和构建，包含未提交的改动；CI 会同时安装核心包与 ISA 包，但不会安装 `isa/riscv32` 下的 `Compiler/` 与 `Project/`。
-
-在本仓库根目录执行。假设已将 mrX 的 `develop` 分支检出到相邻的 `../mrX`，并安装所需工具链：
+从 **component-xvm 根目录**执行，默认使用相邻的 `../mrX`。Windows 上需要 MinGW-w64；可选的客户机联调还需要交叉编译器。
 
 ```bash
-python -m pip install -r ../mrX/scripts/requirements.txt
-python ci/run.py --list
+python ci/run.py --check
 python ci/run.py --mrx ../mrX --job win64
+python ci/run.py --mrx ../mrX --job win64-no-marshal
 ```
 
-GitHub Actions 在 PR 上运行 `win64` 和 `win64-no-marshal`，推送、手动和每日任务额外运行 `win32` 和 `win64-sanitizers`。工具链和缓存说明见 [mrX CI](https://github.com/mrXena/mrX/blob/develop/ci/README.md)，本组件验证细节与失败排查见 [ci/README.md](https://github.com/mrXena/component-xvm/blob/main/ci/README.md)。
+交叉编译客户机并验证完整的 ECALL 路径见 [VIDL 绑定验证](documents/vidlc-tests.md)。工具链和任务矩阵见 [CI 说明](https://github.com/mrXena/component-xvm/blob/main/ci/README.md)。
 
 ## 文档导航
 
-- [包与接入文档](documents/README.md)
-- [虚拟机手册](documents/xvm.md) · [调试器](documents/debug.md) · [GDB 桩](documents/gdb.md) · [ISA 工具链与固件模板](https://github.com/mrXena/component-xvm/blob/main/isa/riscv32/README.md) · [测试源码](https://github.com/mrXena/component-xvm/blob/main/tests/xvm.c)
-- [mrX · 工程接入](https://github.com/mrXena/mrX/blob/develop/documents/usage.md) · [包管理](https://github.com/mrXena/mrX/blob/develop/documents/scripts/package/package.md) · [框架测试](https://github.com/mrXena/mrX/blob/develop/documents/tests/test.md)
+- [文档目录](documents/README.md) · [接入指南](documents/usage.md) · [执行与内存](documents/xvm.md) · [API 速查](documents/xvm.md#api-速查)
+- [VIDL 接口定义](documents/vidlc.md) · [加法示例](documents/vidlc.md#快速上手) · [绑定验证](documents/vidlc-tests.md)
+- [调试探针](documents/debug.md) · [GDB 远程调试](documents/gdb.md)
 - [测试矩阵与工具链](https://github.com/mrXena/component-xvm/blob/main/ci/README.md) · [GitHub Actions](https://github.com/mrXena/component-xvm/actions/workflows/ci.yml)
 
 ## 许可证

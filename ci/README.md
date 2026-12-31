@@ -2,7 +2,7 @@
 
 [![CI](https://github.com/mrXena/component-xvm/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/mrXena/component-xvm/actions/workflows/ci.yml)
 
-`tests/xvm.c` 检查 XVM 生命周期与 ISA 注册表、RV32IM/RV32C 指令执行、CSR/trap、外部中断、MMIO 区域、循环预解码加速，以及调试器与 GDB 桩的端到端行为。CI 分别安装核心包 `xvm` 和 ISA 包 `xvm-isa-riscv32`，但不会安装 `isa/riscv32` 下的 `Compiler/` 与 `Project/`。`win64-sanitizers` 启用 ASan 和 UBSan。
+`ci/run.py` 将当前组件工作树交给 mrX 的集成测试入口。在独立的框架快照中安装 `xvm`、`xvm-isa-riscv32` 和 Windows 平台，编译并运行 `xvm` 测试套件。本地未提交的组件改动也会参与验证。
 
 ## 目录结构
 
@@ -24,24 +24,18 @@
 
 ## 测试矩阵
 
-| 任务               | 入口                           | 检查重点                                                    |
-|--------------------|--------------------------------|-------------------------------------------------------------|
-| `win64`            | [功能测试](../tests/xvm.c)     | 完整特性下的核心、ISA、MMIO、循环加速与 GDB 行为            |
-| `win32`            | [功能测试](../tests/xvm.c)     | 32 位宿主上的地址与寄存器宽度兼容性                         |
-| `win64-sanitizers` | [实现](../src/)                | ASan / UBSan 下的内存使用与未定义行为检查                   |
-| `win64-no-marshal` | [原始事件](../tests/xvm.c)     | 关闭 `MR_USE_COMPONENT_XVM_MARSHAL`，不生成绑定，直接处理 ECALL |
+| 任务 | 宿主工具链 | 重点 |
+|---|---|---|
+| `win64` | UCRT64 GCC | 生命周期、ISA、RV32IM/C、trap、中断、MMIO、循环加速、GDB、VIDL |
+| `win32` | MINGW32 GCC | 32 位宿主的地址、寄存器和参数转换 |
+| `win64-sanitizers` | CLANG64 Clang、compiler-rt、LLD | ASan 和 UBSan 下的内存访问与未定义行为 |
+| `win64-no-marshal` | UCRT64 GCC | 关闭 `MR_USE_COMPONENT_XVM_MARSHAL`，验证原始 ECALL、暂停、恢复和重载 |
 
-若功能测试失败，先确认 `mr_config.h` 中对应的 `MR_USE_COMPONENT_XVM*` 选项已按 `ci/integration/host.py` 启用；GDB 测试位于同一 `xvm` 套件下，名称以 `gdb_` 开头。
-
-## VIDL 与客户机测试
-
-每次调用先运行 [编译器测试](../tests/test_vidlc.py) 和 [安装测试](../tests/test_package.py)，检查两个包的安装与卸载、插件注册、生成结果以及生成文件的保留。除 `win64-no-marshal` 外，宿主构建通过已安装的 `python scripts vidlc` 编译 [syscall.vidl](../tests/syscall.vidl)。生成文件仅写入框架临时工作区。[vidl.c](../tests/vidl.c) 随 `xvm` 套件验证双对象 ECALL、分发、映射、别名检查与写回。编译器测试还覆盖诊断位置、更新状态、不覆盖已有文件的回调模板和 C++ Guest 头文件保护。框架需要支持 `package.toml` 的 `[scripts]` 和 XVM 集成测试。
-
-可选的 `python ci/run.py --job win64 --rv32-guest` 使用 [guest.py](guest.py) 编译 [RV32 测试程序](../tests/rv32_guest.c.in)，需要 PATH 中的 `riscv64-unknown-elf-gcc` 或 `riscv-none-elf-gcc` 及配套 `objcopy`。
+每次实际运行先执行 Python 测试，再依次运行选中的宿主任务。Python 测试在临时工程验证包安装、插件和生成物。启用 marshal 的宿主任务通过安装后的 `python scripts vidlc` 编译 `tests/syscall.vidl`；关闭时跳过此构建步骤。判断结果时同时检查进程退出码和套件执行数。
 
 ## 本地运行指南
 
-从本仓库根目录执行，默认使用相邻的 `../mrX`，可用 `--mrx` 指定其他检出目录。需要 Python 3.11+、Git、框架 `scripts/requirements.txt` 和对应的编译器。测试读取本仓库的工作树，在独立框架快照中安装和构建，包含未提交的改动。
+在 Windows 上准备 Python 3.11+、Git、对应的 MSYS2 工具链以及相邻的 `../mrX` 框架目录。框架需支持包命令插件和 XVM 集成测试。从 **component-xvm 根目录**执行：
 
 ```bash
 python -m pip install -r ../mrX/scripts/requirements.txt
@@ -49,13 +43,37 @@ python ci/run.py --list
 python ci/run.py --check
 python ci/run.py --mrx ../mrX --job win64 --dry-run
 python ci/run.py --mrx ../mrX --job win64
-python ci/run.py
 ```
+
+`--list` 列出任务，`--check` 检查环境，`--dry-run` 打印待执行命令。三者都不会替代实际测试。省略 `--job` 运行完整矩阵；用 `--mrx DIR` 切换框架目录。
+
+## 交叉编译 RV32 客户机
+
+默认任务直接设置模拟寄存器验证 ECALL。加 `--rv32-guest` 后还会编译客户机 C 程序和生成的包装函数，在 RV32 解释器中验证从固件到宿主回调再返回的完整路径。
+
+```bash
+python ci/run.py --job win64 --rv32-guest
+python ci/run.py --mrx ../mrX --rv32-guest
+```
+
+第一条只跑 Win64。第二条选择完整矩阵，原始事件任务仍跳过 VIDL 客户机。不能单独给 `win64-no-marshal` 加该开关。
+
+[guest.py](guest.py) 从 `PATH` 优先查找 `riscv64-unknown-elf-gcc`，其次是 `riscv-none-elf-gcc`，还需要同目录、同前缀的 `objcopy`。使用仓库自带工具链时，可先在 PowerShell 中执行：
+
+```powershell
+$env:Path = "$PWD\isa\riscv32\Compiler\riscv-none-elf-gcc\bin;$env:Path"
+```
+
+此测试以 `rv32i` / `ilp32` 编译 [rv32_guest.c.in](../tests/rv32_guest.c.in)，从 ELF 提取入口并嵌入裸镜像。它与[固件模板](../isa/riscv32/README.md)的 CMake 构建是两条独立路径。
 
 ## 排查失败
 
-1. 先用 `--list` 确认任务名，再通过 `--dry-run` 核对框架路径和将要执行的命令。
-2. 复现远程失败时，使用日志中的框架提交、工具链版本和同一任务；工作树包含本地修改时，必要时同时核对两个仓库的 `git status`。
-3. 如果只有每日检查失败，比较该次运行与普通推送使用的依赖版本。保留首条编译或测试错误及其上下文。
+| 失败位置 | 优先检查 |
+|---|---|
+| `--mrx` 找不到入口或不认识参数 | 选定目录应包含 `ci/integration/run.py`，复现远端结果时匹配检出日志中的框架 SHA |
+| 安装包或生成绑定失败 | 核对两个 `package.toml` 映射、`[scripts]` 支持、`tests/syscall.vidl` 的首条诊断及依赖仓库访问 |
+| 客户机工具链缺失 | 检查交叉 GCC 与 `objcopy` 的路径和前缀；宿主环境检查通过不代表交叉工具已就绪 |
+| 只有某种配置失败 | 复跑同一个 `--job`，核对编译器、`mr_config.h`、marshal 开关和首条失败用例 |
+| 套件通过但没有客户机联调记录 | 查看是否启用 `--rv32-guest` 且执行了 `xvm.vidl_compiled_guest` |
 
-返回[文档目录](../documents/README.md) · [仓库首页](../README.md)。
+[VIDL 验证说明](../documents/vidlc-tests.md) · [文档目录](../documents/README.md) · [仓库首页](../README.md)

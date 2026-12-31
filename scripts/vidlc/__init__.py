@@ -72,14 +72,3 @@ def write_output(path: Path, text: str) -> bool:
     finally:
         tmp.unlink(missing_ok=True)
     return True
-
-
-def create_stub(path: Path, text: str) -> bool:
-    """Create a new callback stub without ever replacing an existing file."""
-    path.parent.mkdir(parents=True, exist_ok=True)
-    try:
-        with path.open("xb") as stream:
-            stream.write(text.encode("utf-8"))
-    except FileExistsError:
-        return False
-    return True

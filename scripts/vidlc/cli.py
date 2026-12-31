@@ -12,7 +12,7 @@ Shared command-line options and output handling for vidlc.
 from argparse import Action, ArgumentParser, Namespace
 from pathlib import Path
 
-from . import compile_stubs, compile_vidl, create_stub, write_output
+from . import compile_stubs, compile_vidl, write_output
 
 DESCRIPTION = "Compile VIDL syscalls into XVM C code"
 
@@ -35,7 +35,7 @@ def configure(parser: ArgumentParser) -> tuple[Action, ...]:
         parser.add_argument("--guest-src-dir", type=Path, default=Path("User"),
                             help="Guest source root; emits <dir>/Call/ (default: User)"),
         parser.add_argument("--stub-dir", type=Path, default=None,
-                            help="Host callback stub directory (never overwrites files)"),
+                            help="Generated Host templates (overwrites <group>.c; keep implementations elsewhere)"),
         parser.add_argument("--marshal-syscall-nr", type=int, default=1,
                             help="Guest marshal syscall number (default: %(default)s)"),
     )
@@ -48,7 +48,7 @@ def generate(args: Namespace, resolve, write) -> None:
     files = compile_vidl(root, [resolve(p) for p in args.abi],
                          args.marshal_syscall_nr)
     stubs = compile_stubs(root) if args.stub_dir is not None else {}
-    # Resolve all destinations before replacing any binding, including user-owned stubs.
+    # Check all destinations, including templates, before replacing any files.
     bindings = []
     for name, text in files.items():
         if name.startswith("Call/") or "/Call/" in name:
@@ -56,9 +56,9 @@ def generate(args: Namespace, resolve, write) -> None:
         else:
             directory = args.inc_dir if name.endswith(".h") else args.src_dir
         bindings.append((resolve(directory) / name, text))
-    templates = [(resolve(args.stub_dir) / name, text) for name, text in stubs.items()]
+    bindings.extend((resolve(args.stub_dir) / name, text) for name, text in stubs.items())
     destinations = set()
-    for output, _ in bindings + templates:
+    for output, _ in bindings:
         path = output.resolve()
         if path in destinations:
             raise ValueError(f"conflicting output path: {output}")
@@ -73,13 +73,3 @@ def generate(args: Namespace, resolve, write) -> None:
             unchanged += 1
             write(f"Unchanged: {output}")
     write(f"Summary: {updated} updated, {unchanged} unchanged")
-    if args.stub_dir is not None:
-        created = kept = 0
-        for output, text in templates:
-            if create_stub(output, text):
-                created += 1
-                write(f"Created: {output}")
-            else:
-                kept += 1
-                write(f"Skipped: {output} (already exists)")
-        write(f"Stubs: {created} created, {kept} skipped")

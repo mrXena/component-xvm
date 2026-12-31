@@ -98,7 +98,7 @@ class ABI:
         self.objects = {}
         for fn in schema.functions:
             if fn.nr in self.reserved:
-                raise ValueError(f"{fn.location}: {self.name} reserves syscall ID {fn.nr}")
+                raise ValueError(f"{fn.location}: {self.name} reserves action ID 0x{fn.nr:08X}")
             for p in fn.params:
                 if p.count * self.layouts[p.type].size >= 1 << (8 * self.word):
                     raise ValueError(f"{fn.location}: {p.name} exceeds guest address space")

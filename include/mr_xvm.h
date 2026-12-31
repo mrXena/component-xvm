@@ -36,6 +36,7 @@ extern "C" {
 /* XVM flag definition */
 #define MR_XVM_FLAG_LOCK                (1U << 0)
 #define MR_XVM_FLAG_DYING               (1U << 1)
+#define MR_XVM_FLAG_SYSCALL             (1U << 2)
 
 /* XVM status definition */
 typedef enum mr_xvm_status {
@@ -181,24 +182,37 @@ mr_xvm_return_t mr_xvm_execute(mr_xvm_t *xvm, mr_xvm_event_t *event,
  * @brief This function handles a syscall of an XVM.
  *
  * @param xvm The XVM.
- * @param syscall The syscall event filled in by mr_xvm_execute().
+ * @param syscall The syscall event.
+ * @param priv The syscall private data.
  * @return 0 on success, a negative error code on failure.
- *
- * @note The guest return value is written to *syscall->ret.
  */
-MR_INLINE mr_err_t mr_xvm_syscall(mr_xvm_t *xvm, mr_xvm_syscall_t *syscall) {
+MR_INLINE mr_err_t mr_xvm_syscall(mr_xvm_t *xvm, mr_xvm_syscall_t *syscall,
+                                  void *priv) {
+    mr_atomic_t flags;
+
     /* Check parameter */
     MR_ASSERT((xvm != MR_NULL) && MR_OBJECT_IS_INITED(xvm));
     MR_ASSERT(MR_OBJECT_IS_CLAZZES(xvm, xvm));
     MR_ASSERT(syscall != MR_NULL);
+
+    /* Check XVM status */
+    if (mr_atomic_load(&xvm->status) != MR_XVM_STATUS_PAUSED) {
+        return -MR_EPERM;
+    }
 
     /* Check whether syscall marshalling is supported */
     if (!xvm->isa->marshal) {
         return -MR_ENOSYS;
     }
 
+    /* Consume the syscall before entering the handler */
+    flags = mr_atomic_fetch_and(&xvm->flags, ~MR_XVM_FLAG_SYSCALL);
+    if (!(flags & MR_XVM_FLAG_SYSCALL)) {
+        return -MR_EPERM;
+    }
+
     /* Handle syscall */
-    return xvm->isa->marshal(xvm, syscall);
+    return xvm->isa->marshal(xvm, syscall, priv);
 }
 #endif /* defined(MR_USE_COMPONENT_XVM_MARSHAL) */
 
@@ -239,10 +253,13 @@ MR_INLINE mr_err_t mr_xvm_resume(mr_xvm_t *xvm) {
     /* Get current status */
     status = mr_atomic_load(&xvm->status);
 
-    /* Check whether XVM is in PAUSED or ERROR status */
+    /* Check whether XVM is in PAUSED or EXCEPT status */
     if ((status != MR_XVM_STATUS_PAUSED) && (status != MR_XVM_STATUS_EXCEPT)) {
         return -MR_EPERM;
     }
+
+    /* Discard an undispatched syscall before resuming */
+    mr_atomic_fetch_and(&xvm->flags, ~MR_XVM_FLAG_SYSCALL);
 
     /* Resume XVM */
     mr_atomic_compare_exchange(&xvm->status, &status, MR_XVM_STATUS_RUNNING);
@@ -407,6 +424,9 @@ MR_INLINE mr_err_t mr_xvm_interrupt(mr_xvm_t *xvm, mr_uint32_t irq,
  *
  * @param _group The syscall group name.
  * @param _action The syscall action name.
+ *
+ * @note Handlers receive xvm, the applicable param and result pointers,
+ *       and the priv pointer supplied to mr_xvm_syscall().
  */
 #define MR_XVM_SYSCALL(_group, _action) MR_XVM_SYSCALL_##_group##_##_action()
 #endif /* defined(MR_USE_COMPONENT_XVM_MARSHAL) */

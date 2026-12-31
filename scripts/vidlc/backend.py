@@ -5,6 +5,9 @@ from .codecs import array, convert, emit_codecs
 from .helpers import helpers
 
 
+MARSHAL_ARGS = ("mr_xvm_t *xvm", "mr_xvm_syscall_t *syscall", "void *priv")
+
+
 def flag(value):
     return "MR_TRUE" if value else "MR_FALSE"
 
@@ -178,8 +181,7 @@ class Source(Writer):
         self.fn = call.fn
         self.ranges = {key: f"ranges[{i}]" for i, key in enumerate(call.ranges)}
         self.function_start(f"static mr_err_t xvm_vidl_marshal_{self.fn.name}",
-                            ["mr_xvm_t *xvm", "mr_xvm_syscall_t *syscall"],
-                            blank=False)
+                            MARSHAL_ARGS, blank=False)
         self.declarations(call)
         self.blank()
         self.prepare(call)
@@ -196,6 +198,7 @@ class Source(Writer):
             args.append("&param")
         if self.fn.results:
             args.append("result" if call.heap_result else "&result")
+        args.append("priv")
         self.call(f"mr_xvm_syscall_{self.fn.name}", args, result="ret")
         self.check("ret != 0", "ret", call.cleanup)
         if (self.fn.results or any(p.writable for p in call.scalars)
@@ -224,9 +227,9 @@ class Source(Writer):
             self.lines += ["", banner(f"{call.fn.group}/{call.fn.action}")]
             self.handler(call)
         self.lines += ["", banner("MARSHAL")]
-        self.function_start(f"mr_err_t mr_xvm_{name}_marshal",
-                            ["mr_xvm_t *xvm", "mr_xvm_syscall_t *syscall"],
-                            blank=False)
+        self.function_start(f"mr_err_t mr_xvm_{name}_marshal", MARSHAL_ARGS, blank=False)
+        if not self.program.calls:
+            self.emit("(void)priv;")
         self.emit("/* Check parameter */")
         self.check("(!xvm) || (!syscall) || (!syscall->ret)")
         self.blank()
@@ -243,7 +246,7 @@ class Source(Writer):
         self.begin("switch ((mr_uint32_t)*syscall->param[0])")
         for fn in self.program.schema.functions:
             self.begin(f"case MR_XVM_ID_{fn.name}:")
-            self.emit(f"return xvm_vidl_marshal_{fn.name}(xvm, syscall);")
+            self.call(f"return xvm_vidl_marshal_{fn.name}", ["xvm", "syscall", "priv"])
             self.end()
         self.begin("default:")
         self.emit("return -MR_ENOSYS;")

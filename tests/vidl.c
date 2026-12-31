@@ -7,10 +7,15 @@
 #include <mrX/libc/mr_string.h>
 #include <mrX/xvmgen/guest_image.h>
 
-static unsigned calls;
+static void count_call(void *priv) {
+    unsigned *calls = priv;
+    if (calls) {
+        ++*calls;
+    }
+}
 
 MR_XVM_SYSCALL(file, open) {
-    ++calls;
+    count_call(priv);
     result->fd = !mr_strcmp(param->path, "/tmp/x")
                       && param->access == MR_XVM_CASE_file_mode_write
                    ? 42
@@ -19,7 +24,7 @@ MR_XVM_SYSCALL(file, open) {
 }
 
 MR_XVM_SYSCALL(file, write) {
-    ++calls;
+    count_call(priv);
     result->size = param->fd == 42 && param->size == 3
                         && !mr_memcmp(param->buf, "abc", 3)
                      ? 3
@@ -28,7 +33,7 @@ MR_XVM_SYSCALL(file, write) {
 }
 
 MR_XVM_SYSCALL(file, seek) {
-    ++calls;
+    count_call(priv);
     result->position
         = param->fd == 42 && param->offset == -3 && param->whence == 1
             ? 0x100000002LL
@@ -37,7 +42,7 @@ MR_XVM_SYSCALL(file, seek) {
 }
 
 MR_XVM_SYSCALL(file, read) {
-    ++calls;
+    count_call(priv);
     if (!param->size && param->buf) {
         return -MR_EINVAL;
     }
@@ -49,7 +54,7 @@ MR_XVM_SYSCALL(file, read) {
 }
 
 MR_XVM_SYSCALL(file, stat) {
-    ++calls;
+    count_call(priv);
     param->detail->length = 3;
     param->detail->mode_bits = MR_XVM_CASE_file_mode_read;
     result->status = param->fd == 42 ? 0 : -1;
@@ -57,13 +62,13 @@ MR_XVM_SYSCALL(file, stat) {
 }
 
 MR_XVM_SYSCALL(file, close) {
-    ++calls;
+    count_call(priv);
     result->status = param->fd == 42 ? 0 : -1;
     return 0;
 }
 
 MR_XVM_SYSCALL(sys, narrow) {
-    ++calls;
+    count_call(priv);
     result->ok = param->a == -128 && param->b == 255 && param->c == -32768
               && param->d == 65535 && param->e == -123 && param->f == 0xfedcba98
               && param->enabled && param->value == 1.5;
@@ -72,12 +77,12 @@ MR_XVM_SYSCALL(sys, narrow) {
 }
 
 MR_XVM_SYSCALL(sys, ping) {
-    ++calls;
+    count_call(priv);
     return 0;
 }
 
 MR_XVM_SYSCALL(sys, adjust) {
-    ++calls;
+    count_call(priv);
     if (!param->n) {
         return param->rows ? -MR_EINVAL : 0;
     }
@@ -88,7 +93,7 @@ MR_XVM_SYSCALL(sys, adjust) {
 }
 
 MR_XVM_SYSCALL(sys, grow) {
-    ++calls;
+    count_call(priv);
     if (param->n < 4) {
         if (param->words[param->n] != 0) {
             return -MR_EINVAL;
@@ -100,7 +105,7 @@ MR_XVM_SYSCALL(sys, grow) {
 }
 
 MR_XVM_SYSCALL(sys, split) {
-    ++calls;
+    count_call(priv);
     param->counter++;
     if (param->n) {
         param->left[0] = 0x1234;
@@ -112,19 +117,19 @@ MR_XVM_SYSCALL(sys, split) {
 }
 
 MR_XVM_SYSCALL(sys, compare) {
-    ++calls;
+    count_call(priv);
     param->dst[0] = param->a[0];
     param->dst[1] = param->b[1];
     return 0;
 }
 
 MR_XVM_SYSCALL(sys, pixels) {
-    ++calls;
+    count_call(priv);
     return 0;
 }
 
 MR_XVM_SYSCALL(sys, update) {
-    ++calls;
+    count_call(priv);
     if (!param->n) {
         return param->words ? -MR_EINVAL : 0;
     }
@@ -133,7 +138,7 @@ MR_XVM_SYSCALL(sys, update) {
 }
 
 MR_XVM_SYSCALL(sys, latest) {
-    ++calls;
+    count_call(priv);
     result->row = (mr_xvm_batch_t){
         .stamp = 42,
         .values = {{.valid = MR_TRUE}},
@@ -152,8 +157,8 @@ static void check_call(volatile mr_uint32_t *__test_status, mr_uint32_t nr,
     mr_xvm_event_t event = {0};
     mr_xvm_t xvm;
     mr_uint64_t value;
+    unsigned calls = 0;
 
-    calls = 0;
     MR_TEST_ASSERT_EQ_INT(mr_xvm_init(&xvm, "riscv32", ram, sizeof(ram)), 0);
     MR_TEST_ASSERT_EQ_INT(mr_xvm_load(&xvm, image, sizeof(image), 0x100), 0);
     MR_TEST_ASSERT_EQ_INT(mr_xvm_reg_store(&xvm, 32, 0), 0);
@@ -170,7 +175,10 @@ static void check_call(volatile mr_uint32_t *__test_status, mr_uint32_t nr,
 #if defined(MR_USE_MALLOC)
     mr_size_t used = mr_heap_information(MR_TRUE).used_bytes;
 #endif
-    MR_TEST_ASSERT_EQ_INT(mr_xvm_syscall(&xvm, &event.syscall), error);
+    MR_TEST_ASSERT_EQ_INT(mr_xvm_syscall(&xvm, &event.syscall, &calls), error);
+    /* A failed dispatch consumes the event just like a successful one. */
+    MR_TEST_ASSERT_EQ_INT(mr_xvm_syscall(&xvm, &event.syscall, &calls),
+                          -MR_EPERM);
 #if defined(MR_USE_MALLOC)
     MR_TEST_ASSERT_EQ_UINT(mr_heap_information(MR_TRUE).used_bytes, used);
 #endif
@@ -341,12 +349,19 @@ MR_TEST(xvm, vidl_output_counts) {
 
 #ifdef VIDL_GUEST_ENTRY
 MR_TEST(xvm, vidl_compiled_guest) {
-    const mr_uint32_t ids[] = {20, 21, 22, 23, 24, 25, 2, 1};
+    const mr_uint32_t ids[] = {
+        MR_XVM_ID_file_open,  MR_XVM_ID_file_write, MR_XVM_ID_file_seek,
+        MR_XVM_ID_file_read,  MR_XVM_ID_file_stat,  MR_XVM_ID_file_close,
+        MR_XVM_ID_sys_narrow, MR_XVM_ID_sys_split,  MR_XVM_ID_sys_latest,
+        MR_XVM_ID_file_read,  MR_XVM_ID_sys_ping,
+    };
     mr_uint8_t ram[4096];
     mr_xvm_t xvm;
     mr_xvm_event_t event = {0};
     mr_uint64_t code;
 
+    MR_TEST_ASSERT_EQ_UINT(MR_XVM_ID_file_open, 0x00010014U);
+    MR_TEST_ASSERT_EQ_UINT(MR_XVM_ID_sys_ping, 0xffff0014U);
     MR_TEST_ASSERT_EQ_INT(mr_xvm_init(&xvm, "riscv32", ram, sizeof(ram)), 0);
     MR_TEST_ASSERT_EQ_INT(
         mr_xvm_load(&xvm, guest_image, sizeof(guest_image), 0x1000), 0);
@@ -357,7 +372,7 @@ MR_TEST(xvm, vidl_compiled_guest) {
                               MR_XVM_RETURN_SYSCALL);
         MR_TEST_ASSERT_EQ_UINT(event.syscall.nr, MR_XVM_MARSHAL_SYSCALL_NR);
         MR_TEST_ASSERT_EQ_UINT(*event.syscall.param[0], ids[i]);
-        MR_TEST_ASSERT_EQ_INT(mr_xvm_syscall(&xvm, &event.syscall), 0);
+        MR_TEST_ASSERT_EQ_INT(mr_xvm_syscall(&xvm, &event.syscall, MR_NULL), 0);
         MR_TEST_ASSERT_EQ_INT(mr_xvm_resume(&xvm), 0);
     }
     MR_TEST_ASSERT_EQ_INT(mr_xvm_execute(&xvm, &event, 256),

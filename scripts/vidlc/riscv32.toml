@@ -1,4 +1,4 @@
-# XVM ECALL: A0 action ID, A1 param address, A2 result address,
+# XVM ECALL: A0 (group ID << 16) | action ID, A1 param address, A2 result address,
 # A7 marshal syscall number.
 name = "riscv32"
 endian = "little"

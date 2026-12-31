@@ -2,7 +2,7 @@ const PAIR: u32 = 2;
 record reading { valid: bool; delta: i16; level: f32; }
 record batch { stamp: u64; values: reading[PAIR]; }
 
-group file {
+@id(1) group file {
     flags mode { read, write }
     record info { length: i64; mode_bits: mode; }
 
@@ -14,11 +14,12 @@ group file {
     @id(25) close(fd: i32) -> status: i32;
 }
 
-group sys {
+@id(0xFFFF) @profix(vm) group sys {
     enum state { idle, ready }
-    @id(1) ping() -> void;
-    @id(2) narrow(a: i8, b: u8, c: i16, d: u16, e: i32, f: u32,
-                  enabled: bool, value: f64) -> (ok: bool, code: state);
+    @id(20) @profix() ping() -> void;
+    @profix(test) @id(2)
+    narrow(a: i8, b: u8, c: i16, d: u16, e: i32, f: u32,
+           enabled: bool, value: f64) -> (ok: bool, code: state);
     @id(3) adjust(rows@inout(n): batch[128], n: u32) -> void;
     @id(4) grow(words@inout(n -> n): u16[4], n: u32) -> n: i32;
     @id(5) split(left@out(n -> a): u16[4], right@out(b): u16[4], n: u32,

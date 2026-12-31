@@ -51,9 +51,15 @@ static mr_err_t test_xvm_prepare(mr_xvm_t *xvm, mr_uint8_t *data,
 static const mr_xvm_isa_ops_t test_xvm_empty_ops = {0};
 
 #if defined(MR_USE_COMPONENT_XVM_MARSHAL)
-static mr_err_t test_xvm_marshal(mr_xvm_t *xvm, mr_xvm_syscall_t *syscall) {
+static mr_err_t test_xvm_marshal(mr_xvm_t *xvm, mr_xvm_syscall_t *syscall,
+                                 void *priv) {
+    mr_err_t *nested = priv;
+
     if (mr_xvm_status(xvm) != MR_XVM_STATUS_PAUSED || syscall->nr != 1) {
         return -MR_EINVAL;
+    }
+    if (nested) {
+        *nested = mr_xvm_syscall(xvm, syscall, MR_NULL);
     }
     *syscall->ret = *syscall->param[0] + 33;
     return 0;
@@ -193,10 +199,14 @@ MR_TEST(xvm, execute_arithmetic_and_syscall) {
     {
         mr_xvm_isa_t *original = xvm.isa;
         mr_xvm_isa_t isa = MR_XVM_ISA_INIT("test", original->ops, MR_NULL);
+        mr_err_t nested = 0;
+
         xvm.isa = &isa;
-        MR_TEST_ASSERT_EQ_INT(mr_xvm_syscall(&xvm, &event.syscall), -MR_ENOSYS);
+        MR_TEST_ASSERT_EQ_INT(mr_xvm_syscall(&xvm, &event.syscall, MR_NULL),
+                              -MR_ENOSYS);
         mr_xvm_isa_marshal_set(&isa, test_xvm_marshal);
-        MR_TEST_ASSERT_EQ_INT(mr_xvm_syscall(&xvm, &event.syscall), 0);
+        MR_TEST_ASSERT_EQ_INT(mr_xvm_syscall(&xvm, &event.syscall, &nested), 0);
+        MR_TEST_ASSERT_EQ_INT(nested, -MR_EPERM);
         xvm.isa = original;
         MR_TEST_ASSERT_EQ_INT(mr_xvm_isa_del(&isa), 0);
     }
@@ -214,6 +224,62 @@ MR_TEST(xvm, execute_arithmetic_and_syscall) {
     /* Delete XVM */
     ret = mr_xvm_del(&xvm);
     MR_TEST_ASSERT_EQ_INT(ret, 0);
+}
+
+MR_TEST(xvm, syscall_dispatch_state) {
+    mr_uint8_t data[TEST_XVM_DATA_SIZE];
+    mr_uint8_t image[8] = {0};
+    mr_xvm_event_t event = {0};
+    mr_xvm_t xvm;
+
+    /* Two consecutive ECALLs */
+    test_xvm_image_word(image, 0, 0x00000073U);
+    test_xvm_image_word(image, 1, 0x00000073U);
+    MR_TEST_ASSERT_EQ_INT(mr_xvm_init(&xvm, "riscv32", data, sizeof(data)), 0);
+#if defined(MR_USE_COMPONENT_XVM_MARSHAL)
+    MR_TEST_ASSERT_EQ_INT(mr_xvm_syscall(&xvm, &event.syscall, MR_NULL),
+                          -MR_EPERM);
+#endif /* defined(MR_USE_COMPONENT_XVM_MARSHAL) */
+    MR_TEST_ASSERT_EQ_INT(
+        mr_xvm_load(&xvm, image, sizeof(image), TEST_XVM_ENTRY), 0);
+    MR_TEST_ASSERT_EQ_INT(mr_xvm_reg_store(&xvm, 32, 0), 0);
+    MR_TEST_ASSERT_EQ_INT(mr_xvm_reg_store(&xvm, 17, 1), 0);
+#if defined(MR_USE_COMPONENT_XVM_MARSHAL)
+    MR_TEST_ASSERT_EQ_INT(mr_xvm_syscall(&xvm, &event.syscall, MR_NULL),
+                          -MR_EPERM);
+#endif /* defined(MR_USE_COMPONENT_XVM_MARSHAL) */
+
+    /* A raw reply followed by a manual pause must not allow dispatch. */
+    MR_TEST_ASSERT_EQ_INT(mr_xvm_execute(&xvm, &event, 1),
+                          MR_XVM_RETURN_SYSCALL);
+    MR_TEST_ASSERT_EQ_UINT(mr_atomic_load(&xvm.flags) & MR_XVM_FLAG_SYSCALL,
+                           MR_XVM_FLAG_SYSCALL);
+    *event.syscall.ret = 42;
+    MR_TEST_ASSERT_EQ_INT(mr_xvm_resume(&xvm), 0);
+    MR_TEST_ASSERT_EQ_UINT(mr_atomic_load(&xvm.flags) & MR_XVM_FLAG_SYSCALL, 0);
+    MR_TEST_ASSERT_EQ_INT(mr_xvm_pause(&xvm), 0);
+    MR_TEST_ASSERT_EQ_UINT(mr_atomic_load(&xvm.flags) & MR_XVM_FLAG_SYSCALL, 0);
+#if defined(MR_USE_COMPONENT_XVM_MARSHAL)
+    MR_TEST_ASSERT_EQ_INT(mr_xvm_syscall(&xvm, &event.syscall, MR_NULL),
+                          -MR_EPERM);
+#endif /* defined(MR_USE_COMPONENT_XVM_MARSHAL) */
+    MR_TEST_ASSERT_EQ_INT(mr_xvm_resume(&xvm), 0);
+    MR_TEST_ASSERT_EQ_INT(mr_xvm_execute(&xvm, &event, 1),
+                          MR_XVM_RETURN_SYSCALL);
+    MR_TEST_ASSERT_EQ_UINT(mr_atomic_load(&xvm.flags) & MR_XVM_FLAG_SYSCALL,
+                           MR_XVM_FLAG_SYSCALL);
+    MR_TEST_ASSERT_EQ_UINT(*event.syscall.param[0], 42);
+
+    /* Reloading also discards an undispatched syscall. */
+    MR_TEST_ASSERT_EQ_INT(
+        mr_xvm_load(&xvm, image, sizeof(image), TEST_XVM_ENTRY), 0);
+    MR_TEST_ASSERT_EQ_UINT(mr_atomic_load(&xvm.flags) & MR_XVM_FLAG_SYSCALL, 0);
+    MR_TEST_ASSERT_EQ_INT(mr_xvm_pause(&xvm), 0);
+#if defined(MR_USE_COMPONENT_XVM_MARSHAL)
+    MR_TEST_ASSERT_EQ_INT(mr_xvm_syscall(&xvm, &event.syscall, MR_NULL),
+                          -MR_EPERM);
+#endif /* defined(MR_USE_COMPONENT_XVM_MARSHAL) */
+    MR_TEST_ASSERT_EQ_INT(mr_xvm_del(&xvm), 0);
 }
 
 MR_TEST(xvm, memory_permissions_and_bounds) {

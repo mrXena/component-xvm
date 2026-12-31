@@ -14,9 +14,11 @@ BANNER_WIDTH = 76
 LINE_WIDTH = 80
 
 
-def ctype(name, guest=False):
-    if guest:
-        return NATIVE_TYPES.get(name, f"call_{name}_t").removeprefix("mr_")
+def ctype(name, guest=None):
+    if guest is not None:
+        if name in NATIVE_TYPES:
+            return NATIVE_TYPES[name].removeprefix("mr_")
+        return f"{guest.guest_name(name)}_t"
     return NATIVE_TYPES.get(name, f"mr_xvm_{name}_t")
 
 

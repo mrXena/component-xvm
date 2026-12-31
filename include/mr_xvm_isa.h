@@ -57,7 +57,8 @@ typedef struct mr_xvm_isa_target {
 #if defined(MR_USE_COMPONENT_XVM_MARSHAL)
 /* XVM marshal type */
 typedef mr_err_t(mr_xvm_isa_marshal_t)(struct mr_xvm *xvm,
-                                       struct mr_xvm_syscall *syscall);
+                                       struct mr_xvm_syscall *syscall,
+                                       void *priv);
 #endif /* defined(MR_USE_COMPONENT_XVM_MARSHAL) */
 
 /* XVM operations type */

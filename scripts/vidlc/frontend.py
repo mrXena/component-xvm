@@ -23,7 +23,7 @@ C_MACROS = {"errno": "<errno.h>", "stdin": "<stdio.h>", "stdout": "<stdio.h>",
             "stderr": "<stdio.h>"}
 STDINT_MACRO = re.compile(
     r"(?:U?INT(?:[0-9]+|_(?:FAST|LEAST)[0-9]+|PTR|MAX)|PTRDIFF|SIZE|SIG_ATOMIC|WCHAR|WINT)"
-    r"_(?:MIN|MAX|WIDTH)")
+    r"_(?:MIN|MAX|WIDTH)|U?INT(?:[0-9]+|MAX)_C")
 NAME = re.compile(r"[A-Za-z_][A-Za-z_0-9]*")
 NUMBER = re.compile(r"0[xX][0-9a-fA-F]+|[0-9]+")
 TOKEN = re.compile(
@@ -99,6 +99,13 @@ class VidlError(ValueError):
         return "\n".join(lines)
 
 
+def check_c_macro(name, loc):
+    header = "<stdint.h>" if STDINT_MACRO.fullmatch(name) else C_MACROS.get(name)
+    if header:
+        raise VidlError(f"'{name}' conflicts with a C library macro", loc,
+                        [(None, f"{header} may define '{name}'; choose another name")])
+
+
 @dataclass
 class Variable:
     name: str
@@ -154,10 +161,16 @@ class Schema:
     enums: dict = field(default_factory=dict)
     structs: dict = field(default_factory=dict)
     functions: list[Function] = field(default_factory=list)
-    groups: list[str] = field(default_factory=list)
+    groups: dict[str, int] = field(default_factory=dict)
+    group_ids: dict[int, Loc] = field(default_factory=dict)
+    prefixes: dict[str, str] = field(default_factory=dict)
     locations: dict[str, Loc] = field(default_factory=dict)
     scopes: dict[str, str] = field(default_factory=dict)
     files: set[Path] = field(default_factory=set)
+
+    def guest_name(self, name):
+        prefix = self.prefixes.get(name, self.prefixes.get(self.scopes[name], ""))
+        return prefix + name
 
     def declare(self, scope, name, loc):
         key = qualify(scope, name)
@@ -240,10 +253,7 @@ class Parser:
     def field_name(self):
         loc = self.loc
         name = self.name()
-        header = "<stdint.h>" if STDINT_MACRO.fullmatch(name) else C_MACROS.get(name)
-        if header:
-            raise VidlError(f"'{name}' conflicts with a C library macro", loc,
-                            [(None, f"{header} may define '{name}'; choose another name")])
+        check_c_macro(name, loc)
         return name
 
     def integer(self, kind):
@@ -329,14 +339,47 @@ class Parser:
             self.take("]")
         return p
 
-    def action(self, scope, loc):
-        self.take("id")
-        self.take("(")
-        nr = self.integer("u32")
-        self.take(")")
+    def annotations(self, kind):
+        """An absent profix inherits the group prefix; an empty one clears it."""
+        locations = {}
+        prefix = None
+        while self.token == "@":
+            loc = self.loc
+            self.take("@")
+            key = self.take()
+            if key not in ("id", "profix"):
+                raise VidlError(f"unknown {kind} annotation '@{key}'", loc,
+                                [(None, "use @id(number) or @profix(name)")])
+            if key in locations:
+                raise VidlError(f"duplicate @{key}", loc,
+                                [(locations[key], f"@{key} was previously declared here")])
+            locations[key] = loc
+            self.take("(")
+            if key == "id":
+                nr = self.integer("u16")
+            else:
+                value_loc = self.loc
+                prefix = "" if self.token == ")" else self.take()
+                if prefix.startswith('"'):
+                    prefix = prefix[1:-1]
+                if prefix and (not NAME.fullmatch(prefix) or prefix.startswith("_")):
+                    raise VidlError("invalid @profix", value_loc,
+                                    [(None, "use a C identifier starting with a letter")])
+                if prefix and not prefix.endswith("_"):
+                    prefix += "_"
+            self.take(")")
+        if "id" not in locations:
+            raise VidlError(f"missing {kind} ID", self.loc, [(None, "add @id(number)")])
+        return nr, locations["id"], prefix
+
+    def action(self, scope):
+        action_id, loc, prefix = self.annotations("action")
+        nr = (self.schema.groups[scope] << 16) | action_id
         action_loc = self.loc
         action = self.name()
-        self.schema.declare(scope, action, action_loc)
+        key = self.schema.declare(scope, action, action_loc)
+        if prefix is not None:
+            self.schema.prefixes[key] = prefix
         self.take("(")
         params = []
         if self.token != ")":
@@ -360,13 +403,13 @@ class Parser:
 
     def declaration(self, scope):
         loc = self.loc
-        if scope and self.accept("@"):
-            return self.action(scope, loc)
+        if scope and self.token == "@":
+            return self.action(scope)
         keyword = self.take()
         if keyword not in ("record", "enum", "flags", "const"):
             hint = None
             if keyword == "service":
-                hint = "use 'group <name> { ... }' instead of 'service'"
+                hint = "use '@id(number) group <name> { ... }' instead of 'service'"
             elif keyword == "define":
                 hint = "declare constants as 'const NAME: u32 = value;'"
             elif keyword == "@" or keyword not in ("{", "}"):
@@ -429,7 +472,16 @@ class Parser:
                     raise VidlError("expected a quoted import path", loc)
                 self.take(";")
                 load(self.path.parent / path[1:-1], self.schema, active, loc)
-            elif self.accept("group"):
+            elif self.token == "group":
+                raise VidlError("missing group ID", loc,
+                                [(None, "declare groups as '@id(number) group name { ... }'")])
+            elif self.token == "@":
+                group_id, loc, prefix = self.annotations("group")
+                self.take("group")
+                if group_id in self.schema.group_ids:
+                    raise VidlError(f"duplicate group ID {group_id}", loc,
+                                    [(self.schema.group_ids[group_id],
+                                      f"group ID {group_id} was previously declared here")])
                 name_loc = self.loc
                 scope = self.name()
                 self.schema.declare("", scope, name_loc)
@@ -438,7 +490,10 @@ class Parser:
                         raise VidlError(f"duplicate group filename '{scope}'", name_loc,
                                         [(self.schema.locations[old],
                                           f"group '{old}' produces the same filename")])
-                self.schema.groups.append(scope)
+                self.schema.groups[scope] = group_id
+                self.schema.group_ids[group_id] = loc
+                if prefix:
+                    self.schema.prefixes[scope] = prefix
                 self.take("{")
                 while not self.accept("}"):
                     self.declaration(scope)
@@ -597,8 +652,9 @@ def parse(path: Path):
     for fn in schema.functions:
         if fn.nr in ids:
             previous = ids[fn.nr]
-            raise VidlError(f"duplicate action ID {fn.nr}", fn.id_loc or fn.location,
-                            [(previous.id_loc, f"ID {fn.nr} is already used by '{previous.name}'")])
+            action_id = fn.nr & 0xffff
+            raise VidlError(f"duplicate action ID {action_id} in group '{fn.group}'", fn.id_loc,
+                            [(previous.id_loc, f"ID {action_id} is already used by '{previous.name}'")])
         ids[fn.nr] = fn
         names = {p.name for p in fn.params}
         resolve_fields(schema, fn.params, fn.group, fn.location, True, names)

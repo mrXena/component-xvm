@@ -181,6 +181,9 @@ mr_err_t mr_xvm_load(mr_xvm_t *xvm, const void *image, mr_size_t image_size,
     mr_atomic_store(&xvm->status, MR_XVM_STATUS_RUNNING);
     ret = 0;
 _exit:
+    /* Clear syscall flag */
+    mr_atomic_fetch_and(&xvm->flags, ~MR_XVM_FLAG_SYSCALL);
+
     /* Unlock */
     xvm_unlock(xvm);
     return ret;
@@ -229,6 +232,7 @@ mr_xvm_return_t mr_xvm_execute(mr_xvm_t *xvm, mr_xvm_event_t *event,
         /* Continue */
     } else if (exec_ret == MR_XVM_RETURN_SYSCALL) {
         /* Syscall */
+        mr_atomic_fetch_or(&xvm->flags, MR_XVM_FLAG_SYSCALL);
         mr_atomic_store(&xvm->status, MR_XVM_STATUS_PAUSED);
     } else if (exec_ret == MR_XVM_RETURN_EXCEPT) {
         /* Exception */

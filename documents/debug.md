@@ -1,104 +1,117 @@
-# 调试器（Debug）
+# 调试探针与地址断点（Debug）
 
-内嵌于 XVM 的被动调试机制层，提供硬件地址比较断点表与探针（probe）步进门控，用于在不修改客户机代码的前提下实现断点、单步、暂停与继续。通信协议由上层适配器（如 [GDB 桩](gdb.md)）实现。
+调试探针控制下一批指令能执行多少步，并在停机时同步通知宿主。地址断点通过比较 PC 实现，客户机镜像保持只读。若要用桌面 GDB 调试，直接使用 [GDB 协议桩](gdb.md)，它会自行附加探针。
 
-| 项目   | 说明                                                        |
-|--------|-------------------------------------------------------------|
-| 功能宏 | `MR_USE_COMPONENT_XVM_DEBUG`（依赖 `MR_USE_COMPONENT_XVM`） |
-| 头文件 | `<mrX/components/xvm/mr_xvm_debug.h>`                       |
-| 依赖   | [虚拟机](xvm.md)                                            |
-| 测试   | `tests/xvm.c`（经 GDB 桩端到端覆盖）                        |
+| 项目 | 说明 |
+|---|---|
+| 功能宏 | `MR_USE_COMPONENT_XVM_DEBUG` |
+| 头文件 | `<mrX/components/xvm/mr_xvm.h>`，启用后包含 `mr_xvm_debug.h` |
+| 依赖 | [XVM 核心](xvm.md)，ISA 在取指前调用 `mr_xvm_debug_break_hit()` |
+| 测试 | `tests/xvm.c` 中的 `gdb_breakpoint_continue`、`gdb_step_and_interrupt` |
 
 ## 配置
 
-| 配置项                       | 类型 | 默认值 | 说明                                                       |
-|------------------------------|------|--------|------------------------------------------------------------|
-| `MR_USE_COMPONENT_XVM_DEBUG` | bool | n      | 启用 XVM 调试单元；关闭时 `mr_xvm_t` 不包含调试字段        |
-| `MR_CFG_XVM_BREAKPOINT_NUM`  | int  | 16     | 每个 XVM 的地址断点槽数，范围 1~64；表空时保持取指快速路径 |
+| 配置项 | 类型 | 默认值 | 说明 |
+|---|---|---|---|
+| `MR_USE_COMPONENT_XVM_DEBUG` | bool | n | 启用探针和每实例独立的断点表 |
+| `MR_CFG_XVM_BREAKPOINT_NUM` | int | 16 | 每个实例可记录的断点地址数，1～64 |
 
 ## 快速上手
 
+以下函数接收刚加载成功、尚未执行的 RV32 实例，独占调试探针和断点表。示例使用模板的复位入口 `0`，第一步是普通指令。在实际应用中，地址应来自对应固件的 ELF 或反汇编。
+
 ```c
-#include <mrX/components/xvm/mr_xvm_debug.h>
+#include <mrX/components/xvm/mr_xvm.h>
 
-static void my_probe(void *priv, mr_xvm_return_t exec_ret, mr_xvm_event_t *event) {
-    mr_xvm_t *xvm = (mr_xvm_t *)priv;
-    mr_uint64_t pc = 0;
+static void debug_stop(void *priv, mr_xvm_return_t reason,
+                       mr_xvm_event_t *event) {
+    mr_uint32_t *stop = priv;
 
-    mr_xvm_reg_load(xvm, 32, &pc); /* riscv32 上 32 号为 PC */
-    (void)exec_ret;
-    (void)event;
+    /* Save the cause before the event is reused */
+    *stop = (reason == MR_XVM_RETURN_EXCEPT) ? event->except.nr : 0U;
 }
 
-void debug_session(mr_xvm_t *xvm) {
-    mr_xvm_event_t event = {0};
+mr_err_t step_from_reset(mr_xvm_t *vm) {
+    mr_uint32_t stop = MR_UINT32_MAX;
+    mr_xvm_return_t reason;
+    mr_xvm_event_t event;
+    mr_err_t ret;
 
-    /* 1. 附加探针后门控立即置 HOLD（暂停），客户机等待放行 */
-    mr_xvm_debug_probe_attach(xvm, my_probe, xvm);
-    mr_xvm_debug_break_insert(xvm, 0x104);
+    /* Attach in HOLD */
+    ret = mr_xvm_debug_probe_attach(vm, debug_stop, &stop);
+    if (ret != 0) {
+        return ret;
+    }
+    ret = mr_xvm_debug_break_insert(vm, 0U);
+    if (ret != 0) {
+        goto _exit;
+    }
 
-    /* 2. 放开运行，命中 0x104 后触发 my_probe 并将门控恢复为 HOLD */
-    mr_xvm_debug_probe_set_gate(xvm, MR_XVM_DEBUG_GATE_OPEN);
-    mr_xvm_execute(xvm, &event, 100);
+    /* Stop before the first instruction */
+    mr_xvm_debug_probe_set_gate(vm, MR_XVM_DEBUG_GATE_OPEN);
+    reason = mr_xvm_execute(vm, &event, 1U);
+    if ((reason != MR_XVM_RETURN_NONE) || (stop != MR_XVM_EXCEPT_NR_BREAK)) {
+        ret = -MR_EIO;
+        goto _exit;
+    }
 
-    /* 3. 从断点处单步：须先跳过当前 PC，再设门控为 STEP */
-    mr_xvm_debug_break_skip(xvm, 0x104);
-    mr_xvm_debug_probe_set_gate(xvm, MR_XVM_DEBUG_GATE_STEP);
-    mr_xvm_execute(xvm, &event, 100);
-
-    /* 4. 摘除探针：自动打开门控并清空全部断点 */
-    mr_xvm_debug_probe_detach(xvm);
+    /* Execute one step at the same PC */
+    mr_xvm_debug_break_skip(vm, 0U);
+    mr_xvm_debug_probe_set_gate(vm, MR_XVM_DEBUG_GATE_STEP);
+    reason = mr_xvm_execute(vm, &event, 1U);
+    if ((reason != MR_XVM_RETURN_NONE) || (stop != 0U)) {
+        ret = -MR_EIO;
+    }
+_exit:
+    mr_xvm_debug_probe_detach(vm);
+    return ret;
 }
 ```
 
-## 核心机制与约束
+第一次回调记录 `BREAK`，第二次记录 `0` 表示完成普通单步。两次外层调用都返回 `MR_XVM_RETURN_NONE`。在其他位置单步可能遇到系统调用、退出或异常，调用者应按[执行事件](xvm.md#执行事件)处理。
 
-### 步进门控（Step Gate）
+## 执行门控与虚拟机状态
 
-每个 XVM 至多附加一个探针（重复附加返回 `-MR_EBUSY`）。附加后每次 `mr_xvm_execute()` 传入的 `step` 预算都会与 `step_gate` 取最小值：
+`mr_xvm_status()` 描述实例能否运行，探针门控决定本批允许的步数。实例可以同时处于 `RUNNING` 和 `HOLD`。此时调用 `mr_xvm_resume()` 会返回 `-MR_EPERM`，应设置探针门控。
 
-| 门控常量                 | 值           | 语义                                                             |
-|--------------------------|--------------|------------------------------------------------------------------|
-| `MR_XVM_DEBUG_GATE_HOLD` | `0`          | 暂停：`mr_xvm_execute()` 直接跳过 ISA 执行，返回 `MR_XVM_RETURN_NONE`   |
-| `MR_XVM_DEBUG_GATE_STEP` | `1`          | 单步：最多执行 1 条指令；若正常完成（`MR_XVM_RETURN_NONE`）视为调试停机 |
-| `MR_XVM_DEBUG_GATE_OPEN` | `0xFFFFFFFF` | 放开：不额外收紧 `step`，直至命中断点或发生其他事件              |
+| 门控 | 对下一次 `mr_xvm_execute()` 的影响 |
+|---|---|
+| `MR_XVM_DEBUG_GATE_HOLD` | 预算压到 0，跳过后端执行，返回 `NONE`、`step = 0` |
+| `MR_XVM_DEBUG_GATE_STEP` | 预算至多 1；正常完成时也通知探针。进入中断或 trap 可能占用这一步 |
+| `MR_XVM_DEBUG_GATE_OPEN` | 使用宿主提供的预算。预算用完不会自动触发停机回调 |
 
-`mr_xvm_debug_probe_set_gate()` 不校验输入范围，但只有门控 **恰好等于** `MR_XVM_DEBUG_GATE_STEP` 时正常跑完才算单步停机，建议仅使用上述三个常量。
+附加时默认 `HOLD`。执行前核心取宿主预算和门控值的较小者，只有门控值恰好为 `STEP` 才将普通完成视为单步停机。未附加探针时，地址断点仍可向宿主报告 `EXCEPT`。
 
-### 调试停机隐藏与断点表
+## 回调时序
 
-- **停机隐藏**：挂有探针时，`mr_xvm_debug_probe_leave()` 会截获 **任意 `MR_XVM_RETURN_EXCEPT`**（不区分是取指前地址断点还是客户机 `EBREAK`）以及 `STEP` 门控下的正常完成，先同步调用探针回调，再将 XVM 状态恢复为 `MR_XVM_STATUS_RUNNING`、门控置为 `HOLD`，并向 `mr_xvm_execute()` 返回 `MR_XVM_RETURN_NONE`。`MR_XVM_RETURN_SYSCALL` 与 `MR_XVM_RETURN_EXIT` 不被截获，原样透出。
-- **断点表与 Skip**：插入重复地址幂等返回 `0`，表满返回 `-MR_ENOMEM`，移除不存在的地址返回 `-MR_ENOENT`。从断点恢复执行或单步前须调用 `mr_xvm_debug_break_skip(xvm, pc)`，否则下次取指仍会立即命中同一地址；该跳过标记仅消耗匹配 `pc` 的下一次命中。`mr_xvm_load()` 会自动清空断点表。
-- **ISA 支持前提**：断点依赖 ISA 后端在取指前主动调用 `mr_xvm_debug_break_hit()` （内置 `riscv32` 已支持）。
+挂有探针时，任意 `EXCEPT` 或 `STEP` 下的正常完成都会走以下路径：
 
-### 回调上下文与并发约束
+1. 核心先把门控设为 `HOLD`，再尝试将 `EXCEPT` 改回 `RUNNING`，保留已有的 `PAUSED` 状态。
+2. 在执行线程内同步调用 `entry(priv, reason, event)`。回调看到原始原因，可读取寄存器并复制需要的字段。执行锁仍被占用，不要重入 `execute` 或 `load`。
+3. 回调结束后，异常事件被改写为 `none.step = 0`，普通单步保留后端步数。两者都向外返回 `NONE`。`SYSCALL` 和 `EXIT` 原样交给宿主。
 
-- 探针回调在 `mr_xvm_execute()` 调用者上下文中同步执行，此时 XVM 仍持有 `xvm_lock`，且 `status` 与 `step_gate` 尚未被复位为 `RUNNING`/`HOLD`。回调内可调用调试与寄存器接口，但 **严禁重入 `mr_xvm_execute()`**。
-- 调试单元自身无锁，`break_*`、`probe_attach`/`detach`/`set_gate` 均不获取 `xvm_lock`，禁止与 `mr_xvm_execute()` 并发调用。
+探针和断点表操作需与执行串行化。`priv` 指向的数据至少保留到探针解除附加，回调需要的事件字段应在返回前复制。
+
+| 停机位置 | 继续执行前 |
+|---|---|
+| 地址断点 | 用 `mr_xvm_debug_break_skip(vm, pc)` 跳过当前地址的一次比较，再把门控设为 `STEP` 或 `OPEN` |
+| `EBREAK` 指令 | 检查客户机停机原因。跳过地址比较仍会执行该指令，需按实际 PC 和指令长度处理 |
+| 系统调用 | 由宿主处理并恢复实例；改变探针门控不会替代 `mr_xvm_resume()` |
 
 ## API 速查
 
-| 分组     | API                                                                           | 说明                                                       |
-|----------|-------------------------------------------------------------------------------|------------------------------------------------------------|
-| 探针管理 | `mr_xvm_debug_probe_attach(xvm, entry, priv)`                                 | 附加探针并置门控为 `HOLD`；已有探针返回 `-MR_EBUSY`        |
-| 探针管理 | `mr_xvm_debug_probe_detach(xvm)`                                              | 摘除探针、打开门控并清空断点                               |
-| 探针管理 | `mr_xvm_debug_probe_set_gate(xvm, gate)`                                      | 设置步进门控值                                             |
-| 探针管理 | `mr_xvm_debug_target(xvm)`                                                    | 获取 ISA 的 `mr_xvm_isa_target_t` 描述（可能为 `MR_NULL`） |
-| 断点管理 | `mr_xvm_debug_break_insert(xvm, addr)`                                        | 插入地址断点（重复幂等，表满返回 `-MR_ENOMEM`）            |
-| 断点管理 | `mr_xvm_debug_break_remove(xvm, addr)`                                        | 移除地址断点（不存在返回 `-MR_ENOENT`）                    |
-| 断点管理 | `mr_xvm_debug_break_clear(xvm)`                                               | 清空全部断点与待消费的 skip 标记                           |
-| 断点管理 | `mr_xvm_debug_break_skip(xvm, pc)`                                            | 设置仅生效一次的指定 PC 断点跳过                           |
-| 断点管理 | `mr_xvm_debug_break_hit(xvm, pc)`                                             | ISA 取指前调用：检查 PC 是否命中断点                       |
-| 核心挂钩 | `mr_xvm_debug_init` / `mr_xvm_debug_probe_enter` / `mr_xvm_debug_probe_leave` | 由 XVM 核心在初始化与 `mr_xvm_execute()` 前后调用          |
+| API | 行为 |
+|---|---|
+| `mr_xvm_debug_probe_attach(vm, entry, priv)` | 每实例一个探针，重复附加返回 `-MR_EBUSY` |
+| `mr_xvm_debug_probe_set_gate(vm, gate)` | 设置下一批的预算上限 |
+| `mr_xvm_debug_probe_detach(vm)` | 打开门控、移除回调、清空断点及跳过标记 |
+| `mr_xvm_debug_break_insert(vm, addr)` | 重复插入成功，表满返回 `-MR_ENOMEM` |
+| `mr_xvm_debug_break_remove(vm, addr)` | 地址不存在返回 `-MR_ENOENT` |
+| `mr_xvm_debug_break_clear(vm)` | 清空表及跳过标记；成功重载时也会调用 |
+| `mr_xvm_debug_break_skip(vm, pc)` | 表非空时，下次检查匹配 PC 跳过一次，其他 PC 不消耗它 |
+| `mr_xvm_debug_break_hit(vm, pc)` | ISA 在取指前检查，命中时报告 `BREAK` |
+| `mr_xvm_debug_target(vm)` | 获取 ISA 目标描述，可能为空 |
 
-## 内部实现
+`mr_xvm_debug_init`、`mr_xvm_debug_probe_enter` 和 `mr_xvm_debug_probe_leave` 由核心调用。应用通过门控与回调控制执行即可。
 
-核心实现位于 `src/debug.c`：
-
-```text
-mr_xvm_execute() -> probe_enter() (按 step_gate 钳制 step，HOLD 则直接跳过)
-                 -> isa->ops->execute() -> mr_xvm_debug_break_hit(pc)
-                 -> probe_leave() (截获 EXCEPT/STEP -> 调 probe 回调 -> 置 RUNNING/HOLD -> 返回 NONE)
-```
-
-断点表采用紧凑数组存储，移除元素时用末尾条目填补空洞以保持连续扫描，表为空（`num == 0`）时 `mr_xvm_debug_break_hit()` 直接返回 `MR_FALSE`。
+返回[文档目录](README.md) · [GDB 远程调试](gdb.md)。

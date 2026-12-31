@@ -1,115 +1,134 @@
-# GDB 桩（Gdb）
+# GDB 远程调试（RSP）
 
-XVM 的 GDB 远程串行协议（RSP）适配器。宿主仅需注入字节收发回调，桩将标准 GDB 命令映射到底层 [调试器](debug.md) 与 [虚拟机](xvm.md) 接口，支持单线程远程调试。
+GDB 协议桩把远程串行协议（RSP）数据包转换为 XVM 断点、寄存器和内存操作。宿主负责打开串口或 TCP 连接、转交字节和调度虚拟机。每个会话连接一个实例，向 GDB 呈现一个线程。
 
-| 项目   | 说明                                                                                                                                           |
-|--------|------------------------------------------------------------------------------------------------------------------------------------------------|
-| 功能宏 | `MR_USE_COMPONENT_XVM_GDB`（依赖 `MR_USE_COMPONENT_XVM_DEBUG`）                                                                                |
-| 头文件 | `<mrX/components/xvm/mr_xvm_gdb.h>`（自动引入 `mr_xvm.h`）                                                                                     |
-| 依赖   | [虚拟机](xvm.md)、[调试器](debug.md)、[内存分配](https://github.com/mrXena/mrX/blob/develop/documents/libc/malloc.md)（仅 `mr_xvm_gdb_create`） |
-| 测试   | `tests/xvm.c`                                                                                                                                  |
+| 项目 | 说明 |
+|---|---|
+| 功能宏 | `MR_USE_COMPONENT_XVM_GDB` |
+| 头文件 | `<mrX/components/xvm/mr_xvm_gdb.h>` |
+| 依赖 | [调试探针](debug.md)、ISA 目标描述和宿主字节收发通道 |
+| 测试 | `tests/xvm.c` 中的 `gdb_*` 用例 |
 
 ## 配置
 
-| 配置项                       | 类型 | 默认值 | 说明                                                                      |
-|------------------------------|------|--------|---------------------------------------------------------------------------|
-| `MR_USE_COMPONENT_XVM_GDB`   | bool | n      | 启用 GDB RSP 适配器                                                       |
-| `MR_CFG_XVM_GDB_PACKET_SIZE` | int  | 512    | 接收包缓冲字节数，范围 272~8192；作为 `PacketSize` 上报（受发送缓冲限制） |
-| `MR_CFG_XVM_GDB_REPLY_SIZE`  | int  | 512    | 发送应答缓冲字节数（含 `$` / `#xx` 框架），范围 272~8192                  |
-
-下限 272 字节用于保证容纳 GDB 首个 `qSupported` 查询以及 RV32 的 `g`/`G` 全寄存器包。
+| 配置项 | 类型 | 默认值 | 说明 |
+|---|---|---|---|
+| `MR_USE_COMPONENT_XVM_DEBUG` | bool | n | 启用探针与断点表 |
+| `MR_USE_COMPONENT_XVM_GDB` | bool | n | 启用 RSP 协议桩，依赖 DEBUG |
+| `MR_CFG_XVM_GDB_PACKET_SIZE` | int | 512 | 接收载荷缓冲，272～8192 字节 |
+| `MR_CFG_XVM_GDB_REPLY_SIZE` | int | 512 | 发送缓冲，含 RSP 帧，272～8192 字节 |
 
 ## 快速上手
+
+### 接入宿主
+
+先加载客户机镜像，再调用 `debug_connect`。`ops` 和 `priv` 由应用提供，并保持到会话销毁。下面的例子使用一个静态会话；`ops->send` 是必需回调，`flush` 和 `closed` 可选。
 
 ```c
 #include <mrX/components/xvm/mr_xvm_gdb.h>
 
-static mr_xvm_gdb_t gdb;
+static mr_xvm_gdb_t session;
 
-static mr_ssize_t gdb_send(void *priv, const void *buf, mr_size_t len) {
-    /* 返回 0..len 表示已接受字节数；返回 0 表示忙（保留未发送部分等待 flush），负数表示错误 */
-    return transport_write(priv, buf, len);
-}
+mr_err_t debug_connect(mr_xvm_t *vm, const mr_xvm_gdb_ops_t *ops, void *priv) {
+    mr_err_t ret;
 
-static const mr_xvm_gdb_ops_t gdb_ops = {
-    .send = gdb_send,
-    .flush = MR_NULL,
-    .closed = MR_NULL,
-};
-
-mr_err_t gdb_start(mr_xvm_t *xvm, void *transport) {
-    mr_err_t ret = mr_xvm_gdb_init(&gdb, &gdb_ops, transport);
+    /* Init the session */
+    ret = mr_xvm_gdb_init(&session, ops, priv);
     if (ret != 0) {
         return ret;
     }
-    ret = mr_xvm_gdb_attach(&gdb, xvm); /* 挂载探针并置 HOLD，本身不发停止包 */
+
+    /* Attach the probe */
+    ret = mr_xvm_gdb_attach(&session, vm);
     if (ret != 0) {
-        (void)mr_xvm_gdb_del(&gdb);
+        mr_xvm_gdb_del(&session);
     }
     return ret;
 }
 
-/* 宿主主循环：喂入字节、续传挂起应答，并独立驱动 mr_xvm_execute() */
-mr_ssize_t gdb_poll(const void *rx_buf, mr_size_t rx_len) {
-    mr_ssize_t consumed = mr_xvm_gdb_recv(&gdb, rx_buf, rx_len);
-    if (consumed < 0) {
-        return consumed;
+mr_ssize_t debug_receive(const void *buf, mr_size_t size) {
+    return mr_xvm_gdb_recv(&session, buf, size);
+}
+
+mr_err_t debug_writable(void) {
+    if (mr_xvm_gdb_want_send(&session)) {
+        return mr_xvm_gdb_flush(&session);
     }
-    if (mr_xvm_gdb_want_send(&gdb)) {
-        (void)mr_xvm_gdb_flush(&gdb);
-    }
-    return consumed;
+    return 0;
+}
+
+void debug_disconnect(void) {
+    mr_xvm_gdb_del(&session);
 }
 ```
 
-## 核心机制与约束
+在同一调度上下文中依次处理以下工作：
 
-### 会话状态与 RSP 命令支持
+1. 收到字节时调用 `debug_receive`，按返回值推进输入位置。接收函数接受分片；会话关闭后返回 0，停止投递。
+2. 传输可写时调用 `debug_writable`，检查错误和剩余待发数据。发送阻塞时先排空应答，再继续处理后续命令。
+3. `mr_xvm_gdb_state(&session) == MR_XVM_GDB_RUNNING` 时，用有限预算调用 `mr_xvm_execute()`。继续和单步命令只设置门控，实际执行仍由宿主驱动。
+4. 断点和单步通过探针发出停止包。`SYSCALL` 由宿主照常分发并恢复，`EXIT` 由宿主结束调度；结束后处理 `?` 会返回 `W00`。断开后销毁会话，宿主保留自己的 XVM 引用。
 
-| 会话状态              | 含义                   | 触发迁移                                           |
-|-----------------------|------------------------|----------------------------------------------------|
-| `MR_XVM_GDB_DETACHED` | 未连接任何 XVM         | `init`、`detach`、`del`                            |
-| `MR_XVM_GDB_ATTACHED` | 已连接且目标处于停机态 | `attach`、调试停机、Ctrl-C（`0x03`）               |
-| `MR_XVM_GDB_RUNNING`  | 已放行执行             | 受理 `c`/`s`/`vCont` 命令                          |
-| `MR_XVM_GDB_CLOSED`   | 会话已关闭             | 收到 `D` 或 `k`；此后 `recv` 返回 `0` 不再消费输入 |
+只在可信的调试通道开放寄存器和内存写入能力。协议桩本身不创建监听端口，也不负责客户端认证。
 
-| RSP 命令                                                          | 应答                 | 说明                                                                    |
-|-------------------------------------------------------------------|----------------------|-------------------------------------------------------------------------|
-| `?`                                                               | `S05` / `W00`        | 未结束固定回 `S05`，`ENDED` 状态回 `W00`                                |
-| `g` / `G`、`p` / `P`                                              | hex / `OK` / `E01`   | 读写全部或单个寄存器（小端 hex，顺序由 ISA `target` 决定）              |
-| `m` / `M`                                                         | hex / `OK` / `E01`   | 经 `mem_map` 读写内存（只读区返回 `E01`；单次 `m` 不能超过 reply 缓冲） |
-| `Z0/Z1` / `z0/z1`                                                 | `OK` / `E01` / 空    | 插入/移除地址断点（`Z0`/`Z1` 共用断点表）                               |
-| `c` / `s` / `vCont;c` / `vCont;s`                                 | 静默，停机后发 `Snn` | 自动 skip 当前 PC 断点后开门；要求 ISA `target` 含 `"pc"` 寄存器        |
-| `qSupported` / `qXfer:features:read:target.xml`                   | 能力串 / XML 分片    | 自动向 GDB 上报 `riscv:rv32` 等寄存器布局 XML                           |
-| `QStartNoAckMode`                                                 | `OK`                 | 关闭 `+`/`-` ACK 应答                                                   |
-| `qC` / `qfThreadInfo` / `qsThreadInfo` / `qAttached` / `H` / `T1` | 单线程固定应答       | 仅支持单线程模型（thread 1），不支持多核、文件 I/O（`F`）及 `vRun`      |
-| `0x03`（Ctrl-C）                                                  | `S02`                | 已附加时置 `HOLD` 并上报 `S02`；未附加时静默                            |
-| `D` / `k`                                                         | `OK` / 无            | `detach` XVM（不销毁 XVM），置 `CLOSED` 并触发 `ops->closed`            |
+### 连接 GDB
 
-### 传输契约与并发约束
+在 `isa/riscv32/Project` 中运行 `StartBuild.bat debug`。把本次生成的 `Firmware/Project.bin` 转换并加载到宿主，GDB 则打开同一次构建的 `Build-debug/Project.elf`。下面假设应用已在本机 `3333` 端口转发 RSP 字节：
 
-- **短写与续传**：`ops->send()` 为必需回调；返回正数短写时桩在同一次发送尝试中继续推进，返回 `0` 时将剩余数据留在 `reply` 缓冲中待 `mr_xvm_gdb_flush()` 续传，返回负数时内部转换为 `-MR_EIO`（仅显式 `flush` 会返回该错误码，可通过 `mr_xvm_gdb_want_send()` 检测并重试）。
-- **无锁串行化**：GDB 会话与调试单元均无内部锁，`mr_xvm_gdb_recv()`、`mr_xvm_gdb_flush()`、`attach`/`detach` 以及 `mr_xvm_execute()` 必须由宿主串行驱动；`0x03`（Ctrl-C）仅通过设置 `HOLD` 门控生效，不能在多线程下异步抢占正在执行中的 `mr_xvm_execute()` 批次。
-- **回调上下文**：命令应答的 `send`/`flush` 运行在 `recv`/`flush` 调用者上下文中，而断点/单步停机包 `Snn` 通过调试探针在 `mr_xvm_execute()` 上下文中同步发送。
+```bat
+..\Compiler\riscv-none-elf-gcc\bin\riscv-none-elf-gdb.exe Build-debug\Project.elf
+```
+
+```text
+(gdb) target remote 127.0.0.1:3333
+(gdb) break main
+(gdb) continue
+(gdb) info registers pc a0 a7
+(gdb) stepi
+(gdb) detach
+```
+
+连接时目标应停在当前 PC。`continue` 后宿主执行循环推进到 `main`，`stepi` 放行一步。串口传输时将 `target remote` 的地址换成实际设备。若连接成功但 `continue` 一直等待，先检查宿主有没有继续调用 `mr_xvm_execute()`。
+
+## 传输与会话
+
+| `mr_xvm_gdb_ops_t` 成员 | 要求 | 约定 |
+|---|---|---|
+| `send(priv, buf, len)` | 必需 | 返回本次接收的字节数，范围为 `0..len`。正数短写时继续发送；返回 0 时保留余量；负数转换为 `-MR_EIO` |
+| `flush(priv)` | 可选 | 协议桩交付完待发送字节后调用，返回传输层状态 |
+| `closed(priv)` | 可选 | 收到 `D` 或 `k` 并关闭会话时通知宿主 |
+
+命令应答可能在 `mr_xvm_gdb_recv()` 内发送，停机通知在 `mr_xvm_execute()` 的探针回调内发送。回调要及时返回，避免重入或阻塞。即使 `mr_xvm_gdb_flush()` 返回 0，仍应通过 `mr_xvm_gdb_want_send()` 判断是否还有余量。
+
+Ctrl-C 在宿主处理到 `0x03` 时设置 `HOLD`，不能抢占正执行的批次。响应慢时可缩小单批步数。
 
 ## API 速查
 
-| 分组     | API                                           | 说明                                                   |
-|----------|-----------------------------------------------|--------------------------------------------------------|
-| 生命周期 | `mr_xvm_gdb_init(gdb, ops, priv)`             | 初始化静态 GDB 会话（`ops->send` 不可为 `MR_NULL`）    |
-| 生命周期 | `mr_xvm_gdb_create(ops, priv)`                | 在堆上创建 GDB 会话                                    |
-| 生命周期 | `mr_xvm_gdb_del(gdb)`                         | 自动 `detach` 并销毁/释放会话                          |
-| 生命周期 | `mr_xvm_gdb_get(gdb)` / `mr_xvm_gdb_put(gdb)` | 增加 / 释放对象引用计数                                |
-| 会话控制 | `mr_xvm_gdb_attach(gdb, xvm)`                 | 附加到 XVM，挂载探针并解析 `"pc"` 寄存器编号           |
-| 会话控制 | `mr_xvm_gdb_detach(gdb)`                      | 摘除探针、恢复运行门控并归还 XVM 引用（保留 XVM 实例） |
-| 会话控制 | `mr_xvm_gdb_state(gdb)`                       | 查询当前会话状态                                       |
-| 数据收发 | `mr_xvm_gdb_recv(gdb, buf, len)`              | 喂入任意分片的 RSP 字节流，返回已消费字节数            |
-| 数据收发 | `mr_xvm_gdb_flush(gdb)`                       | 续传挂起应答，全部交付后调用可选的 `ops->flush`        |
-| 数据收发 | `mr_xvm_gdb_want_send(gdb)`                   | 查询 `reply` 缓冲中是否仍有待发送数据                  |
+| 接口 | 行为 |
+|---|---|
+| `mr_xvm_gdb_init` / `mr_xvm_gdb_create` | 使用调用者存储或动态创建，初始为 `MR_XVM_GDB_DETACHED` |
+| `mr_xvm_gdb_attach` | 取得 XVM 引用并占用唯一探针，进入 `MR_XVM_GDB_ATTACHED` 和 `HOLD`；不会主动发送停止包 |
+| `mr_xvm_gdb_state` | 放行后为 `MR_XVM_GDB_RUNNING`；探针停机或 Ctrl-C 后回到 `ATTACHED` |
+| `mr_xvm_gdb_recv` | 解析输入并同步尝试发送应答，返回已消费字节数 |
+| `mr_xvm_gdb_want_send` / `mr_xvm_gdb_flush` | 检查并续传未发送的应答，显式 `flush` 可报告传输错误 |
+| `mr_xvm_gdb_detach` | 移除探针、清空断点、释放附加引用，保留虚拟机 |
+| `mr_xvm_gdb_get` / `mr_xvm_gdb_put` / `mr_xvm_gdb_del` | 管理会话引用；删除时解除附加 |
 
-## 内部实现
+## RSP 命令速查
 
-核心实现位于 `src/gdb.c`：
+| 命令 | 支持范围 |
+|---|---|
+| `?` | 正常查询 `S05`，已结束 `W00` |
+| `g` / `G`、`p` / `P` | 全部或单个寄存器，按目标描述排列，小端十六进制 |
+| `m` / `M` | 读写映射内存。写只读区、长度或地址非法可返回 `E01` |
+| `Z0` / `Z1`、`z0` / `z1` | 共用地址断点表，不改写镜像；协议层重复删除视为成功 |
+| `c` / `s`、`vCont;c` / `vCont;s` | 自动跳过当前 PC 的一次地址断点检查；目标描述需有名为 `pc` 的寄存器 |
+| `qSupported`、`qXfer:features:read:target.xml` | 协商缓冲上限，按片读取目标描述；`PacketSize` 受发送和接收缓冲共同限制 |
+| `QStartNoAckMode` | 切换为无 ACK 模式 |
+| `qC`、`qfThreadInfo`、`qsThreadInfo`、`H`、`T1` | 单线程，线程 ID 为 1 |
+| Ctrl-C | 已附加时报告 `S02` |
+| `D` / `k` | 分别应答 `OK` / 静默，解除附加并置 `MR_XVM_GDB_CLOSED`，通知 `closed` |
 
-- **逐字节解析器**：`parse.state` 在 `IDLE`（识别 `$` / `0x03` / 忽略输入 ACK）、`DATA`（收集载荷并预留 NUL 结尾空间，超限回 `-` NAK）与 `CKSUM`（核对 2 位十六进制校验和）三态间流转。
-- **异常信号映射**：探针回调 `gdb_probe_entry()` 将 XVM 异常映射为 GDB 信号码发出：`BREAK` → `S05`、`ILLEGAL` → `S04`、`DIV0` → `S08`、`ACCESS`/`ALIGN` → `S11`、其余 → `S06`。
+停止信号使用十六进制：单步或 `BREAK` 对应 `S05`，`ILLEGAL` 对应 `S04`，`DIV0` 对应 `S08`，`ACCESS` / `ALIGN` 对应 `S0b`，其他异常对应 `S06`。宿主收到 `-MR_EBUSY` 时先检查实例上是否已有自己的探针或另一个会话。
+
+返回[文档目录](README.md) · [调试探针](debug.md) · [运行手册](xvm.md)。
