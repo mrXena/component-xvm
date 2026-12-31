@@ -13,7 +13,7 @@
 
 [mrX](https://github.com/mrXena/mrX) 可选组件，提供按指令步数调度的可扩展虚拟机框架（XVM）：宿主按步数预算驱动客户机执行，客户机通过系统调用和异常事件与宿主交互，指令集架构（ISA）以运行期注册方式插拔。核心包 `xvm` 提供调度框架、MMIO 映射、调试器与 GDB 远程串口协议桩；ISA 后端以独立包发布，当前提供 `"riscv32"` 包（`xvm-isa-riscv32`），覆盖 RV32IM 指令集、机器模式 CSR/trap、外部中断注入、可选 RV32C 压缩指令与紧循环预解码加速。
 
-[功能概览](#功能概览) · [安装与配置](#安装与配置) · [快速上手](#快速上手) · [运行语义与限制](#运行语义与限制) · [常见问题](#常见问题) · [本地验证与持续集成](#本地验证与持续集成)
+[快速开始](#快速开始) · [文档目录](documents/README.md) · [本地验证与持续集成](#本地验证与持续集成)
 
 ## 架构概览
 
@@ -29,6 +29,18 @@ Application -> mr_xvm_execute(step) -> SYSCALL / EXCEPT / EXIT / NONE events
        只读镜像 [0, image_size) + 可写 RAM（entry 起）+ 可选 MMIO 区域
 ```
 
+## 核心特性
+
+| 应用需求         | 入口                                | 说明                                                     |
+|------------------|-------------------------------------|----------------------------------------------------------|
+| 创建并运行虚拟机 | `mr_xvm_init()` / `mr_xvm_create()` | 绑定 ISA，加载只读镜像与可写 RAM，按步数预算执行         |
+| 宿主与客户机交互 | `mr_xvm_execute()`                  | 返回系统调用、异常、退出或预算耗尽事件                   |
+| 外设寄存器映射   | `mr_xvm_mmio_register()`            | 可选 MMIO 区域回调，最多 `MR_CFG_XVM_MMIO_NUM` 个区域    |
+| 断点与单步调试   | [调试器](documents/debug.md)             | 地址断点表与探针步进门控，无需修改客户机代码             |
+| 远程调试         | [GDB RSP 桩](documents/gdb.md)           | 适配 GDB 远程串口协议，宿主只需提供字节收发回调          |
+| 自定义指令集     | `mr_xvm_isa_register()`             | 实现 `mr_xvm_isa_ops_t` 并在运行期注册                   |
+| RISC-V 32 客户机 | `"riscv32"` 后端                    | RV32IM、可选 RV32C、CSR/trap、外部中断与紧循环预解码加速 |
+
 ## 目录结构
 
 ```text
@@ -42,18 +54,6 @@ component-xvm/
 ├── ci/run.py       # 本地验证入口
 └── package.toml    # xvm
 ```
-
-## 功能概览
-
-| 应用需求         | 入口                                | 说明                                                     |
-|------------------|-------------------------------------|----------------------------------------------------------|
-| 创建并运行虚拟机 | `mr_xvm_init()` / `mr_xvm_create()` | 绑定 ISA，加载只读镜像与可写 RAM，按步数预算执行         |
-| 宿主与客户机交互 | `mr_xvm_execute()`                  | 返回系统调用、异常、退出或预算耗尽事件                   |
-| 外设寄存器映射   | `mr_xvm_mmio_register()`            | 可选 MMIO 区域回调，最多 `MR_CFG_XVM_MMIO_NUM` 个区域    |
-| 断点与单步调试   | [调试器](documents/debug.md)             | 地址断点表与探针步进门控，无需修改客户机代码             |
-| 远程调试         | [GDB RSP 桩](documents/gdb.md)           | 适配 GDB 远程串口协议，宿主只需提供字节收发回调          |
-| 自定义指令集     | `mr_xvm_isa_register()`             | 实现 `mr_xvm_isa_ops_t` 并在运行期注册                   |
-| RISC-V 32 客户机 | `"riscv32"` 后端                    | RV32IM、可选 RV32C、CSR/trap、外部中断与紧循环预解码加速 |
 
 ## 安装与配置
 
@@ -110,7 +110,7 @@ xvm-isa-riscv32 = { git = "https://github.com/mrXena/component-xvm.git", path = 
 
 安装后可离线查阅 `components/xvm/README.md`。`isa/riscv32` 目录中的 `Compiler/` 配套 GCC 工具链与 `Project/` 客户机固件模板只保留在组件仓库内，不随包安装到 mrX。
 
-## 快速上手
+## 快速开始
 
 客户机固件使用配套 ISA 包中的模板和工具链生成。先编辑 `isa/riscv32/Project/User/main.c`，例如发起一次 1 号系统调用：
 

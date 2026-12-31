@@ -22,9 +22,9 @@ ISA backends are separate packages: this repository currently ships the
 CSR/trap handling, external interrupt injection, optional RV32C compressed
 instructions and tight-loop predecode acceleration.
 
-[Features](#features) · [Installation and configuration](#installation-and-configuration) · [Quick start](#quick-start) · [Behavior and limitations](#behavior-and-limitations) · [Troubleshooting](#troubleshooting) · [Local checks and CI](#local-checks-and-ci)
+[Quick Start](#quick-start) · [Documentation](documents/README.md) · [Local checks and CI](#local-checks-and-ci)
 
-## Architecture
+## Architecture Overview
 
 ```text
 Application -> mr_xvm_execute(step) -> SYSCALL / EXCEPT / EXIT / NONE events
@@ -38,7 +38,19 @@ Application -> mr_xvm_execute(step) -> SYSCALL / EXCEPT / EXIT / NONE events
        read-only image [0, image_size) + writable RAM (from entry) + optional MMIO
 ```
 
-## Repository layout
+## Key Features
+
+| Application need             | Entry                               | Notes                                                                        |
+|------------------------------|-------------------------------------|------------------------------------------------------------------------------|
+| Create and run a VM          | `mr_xvm_init()` / `mr_xvm_create()` | Bind an ISA, load a read-only image and writable RAM, execute by step budget |
+| Host/guest interaction       | `mr_xvm_execute()`                  | Returns syscall, exception, exit or budget-exhausted events                  |
+| Memory-mapped peripherals    | `mr_xvm_mmio_register()`            | Optional MMIO callbacks, up to `MR_CFG_XVM_MMIO_NUM` regions                 |
+| Breakpoints, stepping, pause | [Debugger](documents/debug.md)           | Address breakpoint table and probe step gate without modifying the guest     |
+| Remote debugging             | [GDB RSP stub](documents/gdb.md)         | GDB RSP adapter; the host only supplies byte transport callbacks             |
+| Custom instruction sets      | `mr_xvm_isa_register()`             | Implement `mr_xvm_isa_ops_t` and register it at runtime                      |
+| RISC-V 32-bit guests         | `"riscv32"` backend                 | RV32IM, optional RV32C, CSR/trap, external interrupts and loop acceleration  |
+
+## Directory Structure
 
 ```text
 component-xvm/
@@ -51,18 +63,6 @@ component-xvm/
 ├── ci/run.py       # local check entry point
 └── package.toml    # xvm
 ```
-
-## Features
-
-| Application need             | Entry                               | Notes                                                                        |
-|------------------------------|-------------------------------------|------------------------------------------------------------------------------|
-| Create and run a VM          | `mr_xvm_init()` / `mr_xvm_create()` | Bind an ISA, load a read-only image and writable RAM, execute by step budget |
-| Host/guest interaction       | `mr_xvm_execute()`                  | Returns syscall, exception, exit or budget-exhausted events                  |
-| Memory-mapped peripherals    | `mr_xvm_mmio_register()`            | Optional MMIO callbacks, up to `MR_CFG_XVM_MMIO_NUM` regions                 |
-| Breakpoints, stepping, pause | [Debugger](documents/debug.md)           | Address breakpoint table and probe step gate without modifying the guest     |
-| Remote debugging             | [GDB RSP stub](documents/gdb.md)         | GDB RSP adapter; the host only supplies byte transport callbacks             |
-| Custom instruction sets      | `mr_xvm_isa_register()`             | Implement `mr_xvm_isa_ops_t` and register it at runtime                      |
-| RISC-V 32-bit guests         | `"riscv32"` backend                 | RV32IM, optional RV32C, CSR/trap, external interrupts and loop acceleration  |
 
 ## Installation and configuration
 
@@ -147,7 +147,7 @@ bundled GCC toolchain in `isa/riscv32/Compiler/` and the guest firmware template
 in `isa/riscv32/Project/` stay in this component repository only; package
 installation does not copy them into mrX.
 
-## Quick start
+## Quick Start
 
 Generate guest firmware with the template and toolchain in the companion ISA
 package. Edit `isa/riscv32/Project/User/main.c`, for example to issue syscall 1:
@@ -320,7 +320,7 @@ caches are described in
 component's verification details and failure triage are in
 [ci/README.md](https://github.com/mrXena/component-xvm/blob/main/ci/README.md).
 
-## Documentation
+## Documentation Navigation
 
 - [Package and documentation index](documents/README.md)
 - [Virtual machine manual](documents/xvm.md) · [Debugger](documents/debug.md) · [GDB stub](documents/gdb.md) · [ISA toolchain and firmware template](https://github.com/mrXena/component-xvm/blob/main/isa/riscv32/README.md) · [Test sources](https://github.com/mrXena/component-xvm/blob/main/tests/xvm.c)
